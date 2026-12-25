@@ -16,8 +16,9 @@ public sealed interface ReservationEvent {
 			String seat, int amount) implements ReservationEvent {
 	}
 
+	/** @param expired 결제 시간 초과로 자동 취소됨. 이 필드가 없던 예전 이벤트도 읽을 수 있게 Boolean(null 허용)으로 둔다. */
 	record Cancelled(Long reservationId, Long memberId, String performanceTitle, String seat,
-			boolean refunded) implements ReservationEvent {
+			boolean refunded, Boolean expired) implements ReservationEvent {
 	}
 
 	static Confirmed confirmed(Reservation r) {
@@ -27,7 +28,12 @@ public sealed interface ReservationEvent {
 
 	static Cancelled cancelled(Reservation r, boolean refunded) {
 		return new Cancelled(r.getId(), r.getMemberId(), r.getSeat().getPerformance().getTitle(), seatName(r),
-				refunded);
+				refunded, false);
+	}
+
+	static Cancelled expired(Reservation r) {
+		return new Cancelled(r.getId(), r.getMemberId(), r.getSeat().getPerformance().getTitle(), seatName(r),
+				false, true);
 	}
 
 	private static String seatName(Reservation r) {

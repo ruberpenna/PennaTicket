@@ -92,6 +92,7 @@ Windows Git Bash의 curl로 한글 JSON을 보내면 인코딩이 깨져 400이 
 POST /api/reservations {seatId}                  → PENDING (좌석만 잡음)
 POST /api/reservations/{id}/payment {paymentToken} → PG 승인 → CONFIRMED
 DELETE /api/reservations/{id}                    → (결제됐으면 PG 환불 후) CANCELLED, 좌석 반환
+10분 안에 결제하지 않으면                           → 자동으로 CANCELLED, 좌석 반환, 알림
 ```
 PG는 이 앱 안의 **모의 PG**(`/mock-pg/**`)를 HTTP로 호출한다. 실제 PG로 바꿀 때는 `PAYMENT_BASE_URL`만 바꾼다.
 
@@ -108,8 +109,16 @@ PG는 이 앱 안의 **모의 PG**(`/mock-pg/**`)를 HTTP로 호출한다. 실�
 - **멱등성 키**(`Idempotency-Key: R-{예매id}`)를 보내서 재시도해도 중복 결제가 안 된다.
 - 결제 승인 후 예매 확정에 실패하면 **PG 결제를 취소**한다 (보상 처리).
 
+결제 시간 초과 자동 취소 (`ReservationExpirer`, 30초마다 확인):
+- 시간은 `ticketing.reservation.payment-timeout`(기본 10m), 주기는 `ticketing.reservation.expiry.interval`로 바꾼다.
+- 대상 id만 먼저 뽑고 **한 건씩 별도 트랜잭션**으로 취소한다. 한 건이 실패해도 나머지는 처리된다.
+- `FOR UPDATE SKIP LOCKED`로 잠근 뒤 아직 PENDING인지 다시 확인한다. 앱이 여러 대여도 두 번 취소되지 않는다.
+- 결제 확정과 사용자 취소도 예매 행을 잠근다(`findByIdForUpdate`). 확정과 자동 취소가 겹치면 먼저 잠근 쪽만 성공하고,
+  결제 승인 뒤 확정에 실패하면 PG 결제를 되돌린다.
+- 앱이 꺼져 있던 동안 시간이 지난 예매는 다음에 켜질 때 취소된다.
+
 남은 과제(TODO):
-- 결제하지 않은 PENDING 예매가 좌석을 계속 잡고 있다 → 일정 시간 후 자동 취소(`@Scheduled`).
+- 결제 전 예매를 사용자가 취소하는 순간 결제가 확정되면, 환불 없이 취소될 수 있다 → 취소 직전에 결제 여부를 다시 확인.
 - 타임아웃이 났는데 PG에서는 실제로 승인된 경우 → PG 조회 API로 결과 대사(reconciliation).
 
 ## 패키지 구조

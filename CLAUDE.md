@@ -4,7 +4,7 @@
 설계와 단계별 상세 내용은 README.md에 있다. 이 파일은 진행 상황, 작업 방법, 지켜야 할 규칙을 담는다.
 
 ## 진행 상황 (2026-12 기준)
-단계마다 커밋해서 GitHub(origin/main)에 올려 두었다. 테스트 43개 전부 통과 상태.
+단계마다 커밋해서 GitHub(origin/main)에 올려 두었다. 테스트 49개 전부 통과 상태.
 
 | 단계 | 내용 | 핵심 위치 |
 |---|---|---|
@@ -16,9 +16,10 @@
 | 6-1 | 예매 이벤트 → `@TransactionalEventListener` + `@Async` 알림 | `ReservationEvent` |
 | 6-2 | Transactional Outbox → Kafka → 알림 소비자 (eventId로 중복 무시) | `outbox`, `ReservationEventConsumer` |
 | 7 | Micrometer 업무 지표, `/actuator/prometheus`(IP 제한), Prometheus 경보 4개, Grafana 대시보드 | `TicketingMetrics`, `monitoring/` |
+| 8 | 10분 안에 결제하지 않은 예매 자동 취소 (`@Scheduled`, SKIP LOCKED, 확정/취소와 겹칠 때 행 잠금) | `ReservationExpirer`, `ReservationExpiryScheduler` |
 | 정리 | 서버 주소를 `config/`로 분리(공개 대비), `TestDatabaseGuard`, `run.bat`, JWT 키 고정 | `config-example/` |
 
-Flyway 마이그레이션은 V1~V7까지 운영/테스트 DB 모두 적용됨. 운영 DB에는 샘플 공연 1개(레미제라블, 30석)만 있고 회원·예매는 비어 있다.
+Flyway 마이그레이션은 V1~V8까지 운영/테스트 DB 모두 적용됨. 운영 DB에는 샘플 공연 1개(레미제라블, 30석)만 있고 회원·예매는 비어 있다.
 
 ### 운영 방식에 대한 결정 (바꾸기 전에 사용자에게 확인)
 - 앱은 **상시 운영하지 않는다.** 개발 PC에서 필요할 때만 띄운다. 그래서 `TicketingDown` 경보는 주석 처리했다.
@@ -27,12 +28,11 @@ Flyway 마이그레이션은 V1~V7까지 운영/테스트 DB 모두 적용됨. �
 
 ## 남은 작업
 우선순위 순. 사용자가 고르면 진행한다.
-1. **결제 안 한 예매 자동 취소**: PENDING 예매가 좌석을 계속 잡고 있다. 일정 시간(예: 10분) 지나면 `@Scheduled`로 취소하고 좌석 반환.
-   `ReservationEvent.Cancelled` 이벤트도 함께 발행해서 알림까지 이어지게 한다. (README "6. 예매 → 결제 흐름"의 TODO)
-2. **PG 결과 대사(reconciliation)**: 결제 타임아웃이 났는데 PG에서는 실제로 승인된 경우를 PG 조회 API로 맞춘다. 모의 PG에 조회 API 추가 필요.
-3. **Alertmanager**: Prometheus 경보를 메일/슬랙으로 받기 (`monitoring/docker-compose.yml`에 추가).
-4. **8단계 (보너스)**: GraalVM 네이티브 이미지 빌드. 기동 시간·메모리 비교.
-5. 리프레시 토큰 / 로그아웃 (Redis에 저장). 지금은 액세스 토큰(1시간)만 있다.
+1. **PG 결과 대사(reconciliation)**: 결제 타임아웃이 났는데 PG에서는 실제로 승인된 경우를 PG 조회 API로 맞춘다. 모의 PG에 조회 API 추가 필요.
+   같이 고칠 것: 결제 전 예매를 취소하는 순간 결제가 확정되면 환불 없이 취소될 수 있다 (`ReservationPaymentService.cancel`).
+2. **Alertmanager**: Prometheus 경보를 메일/슬랙으로 받기 (`monitoring/docker-compose.yml`에 추가).
+3. **네이티브 이미지 (보너스)**: GraalVM 네이티브 이미지 빌드. 기동 시간·메모리 비교.
+4. 리프레시 토큰 / 로그아웃 (Redis에 저장). 지금은 액세스 토큰(1시간)만 있다.
 
 알려진 한계 (지금은 그대로 둠)
 - 첫 커밋(9b2d77e) 기록에는 사설 IP가 남아 있다. 사설망 주소라 지우지 않기로 했다.
@@ -69,7 +69,8 @@ Redis 8 · Kafka 4.3 · Micrometer/Prometheus/Grafana · Gradle 9 (Kotlin DSL). 
 - `./gradlew test --no-daemon` (전체 약 3~5분). 결과 요약은 `build/test-results/test/*.xml`에서 읽는다.
 - 테스트는 실제 서버(테스트 DB, Redis, Kafka)를 쓴다. Kafka가 꺼져 있으면 알림 관련 테스트가 실패하니, 실패 시 먼저 서버 연결을 확인한다.
 - `config/application-test.properties`가 테스트 DB를 가리킨다. 없으면 `TestDatabaseGuard`가 테스트를 멈춘다 (운영 DB 보호).
-- 테스트에서는 Outbox 자동 릴레이가 꺼져 있고 `OutboxRelay.publishPending()`을 직접 부른다.
+- 테스트에서는 Outbox 자동 릴레이가 꺼져 있고 `OutboxRelay.publishPending()`을 직접 부른다. 예매 자동 취소도 꺼져 있고 `ReservationExpirer`를 직접 부른다.
+- 코드가 안 바뀌면 Gradle이 이전 결과를 재사용한다. 서버 설정만 바꾸고 확인할 때는 `--rerun`을 붙인다.
 
 ## 운영 DB 확인용 데이터
 - 앱 동작을 실제로 확인하느라 운영 DB(`ticketing`)에 회원/예매를 만들었으면 **끝난 뒤 반드시 지운다**

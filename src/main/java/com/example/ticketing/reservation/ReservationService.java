@@ -1,8 +1,10 @@
 package com.example.ticketing.reservation;
 
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -61,10 +63,25 @@ public class ReservationService {
 
 	@Transactional
 	public void cancel(Long reservationId, Long memberId) {
-		Reservation reservation = getOwnedReservation(reservationId, memberId);
+		Reservation reservation = checkOwner(reservationRepository.findByIdForUpdate(reservationId), memberId);
 		boolean refunded = reservation.getPaymentKey() != null;
 		reservation.cancel();
 		events.publishEvent(ReservationEvent.cancelled(reservation, refunded));
+	}
+
+	/**
+	 * 결제 시간이 지난 예매 한 건을 취소하고 좌석을 돌려준다.
+	 *
+	 * @return 취소했으면 true, 그 사이 결제/취소됐거나 다른 쪽이 처리 중이면 false
+	 */
+	@Transactional
+	public boolean expire(Long reservationId, LocalDateTime cutoff) {
+		Optional<Reservation> overdue = reservationRepository.lockOverdue(reservationId, cutoff);
+		overdue.ifPresent(reservation -> {
+			reservation.cancel();
+			events.publishEvent(ReservationEvent.expired(reservation));
+		});
+		return overdue.isPresent();
 	}
 
 	/** 결제에 필요한 정보만 꺼내고 트랜잭션은 바로 끝낸다. PG 호출은 트랜잭션 밖에서 한다. */
@@ -79,7 +96,8 @@ public class ReservationService {
 
 	@Transactional
 	public PaymentResponse confirmPayment(Long reservationId, String paymentKey) {
-		Reservation reservation = reservationRepository.findById(reservationId)
+		// 잠그고 읽는다: PG 승인을 기다리는 사이 자동 취소됐다면 여기서 예외 → 호출한 쪽이 PG 결제를 되돌린다
+		Reservation reservation = reservationRepository.findByIdForUpdate(reservationId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.RESERVATION_NOT_FOUND));
 		reservation.confirmPayment(paymentKey);
 		// 지금 바로 알림을 보내지 않고 "확정됐다"고 알리기만 한다.
@@ -99,8 +117,11 @@ public class ReservationService {
 	}
 
 	private Reservation getOwnedReservation(Long reservationId, Long memberId) {
-		Reservation reservation = reservationRepository.findById(reservationId)
-			.orElseThrow(() -> new BusinessException(ErrorCode.RESERVATION_NOT_FOUND));
+		return checkOwner(reservationRepository.findById(reservationId), memberId);
+	}
+
+	private Reservation checkOwner(Optional<Reservation> found, Long memberId) {
+		Reservation reservation = found.orElseThrow(() -> new BusinessException(ErrorCode.RESERVATION_NOT_FOUND));
 		if (!reservation.isOwnedBy(memberId)) {
 			throw new BusinessException(ErrorCode.RESERVATION_FORBIDDEN);
 		}

@@ -68,6 +68,10 @@ ticketing:
   reservation:
     # 좌석 동시 예매 제어 방식: PESSIMISTIC | OPTIMISTIC | CONDITIONAL_UPDATE | ADVISORY_LOCK | REDIS_LOCK
     lock-strategy: PESSIMISTIC
+    payment-timeout: 10m   # 이 시간 안에 결제하지 않으면 예매를 취소하고 좌석을 돌려준다
+    expiry:
+      enabled: true
+      interval: 30s        # 이 주기로 확인하므로 실제 취소는 최대 30초쯤 늦을 수 있다
 
 springdoc:
   swagger-ui:

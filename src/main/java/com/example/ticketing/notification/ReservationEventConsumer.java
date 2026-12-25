@@ -69,8 +69,15 @@ public class ReservationEventConsumer {
 							c.startAt().format(DATE_TIME), won(c.amount())));
 			case Cancelled c -> sender.send(eventId, c.memberId(), NotificationType.RESERVATION_CANCELLED,
 					"[예매 취소] %s %s%s".formatted(c.performanceTitle(), c.seat(),
-							c.refunded() ? " - 결제 금액이 환불됩니다." : ""));
+							cancelNote(c)));
 		}
+	}
+
+	private static String cancelNote(Cancelled c) {
+		if (Boolean.TRUE.equals(c.expired())) {
+			return " - 결제 시간이 지나 자동으로 취소되었습니다.";
+		}
+		return c.refunded() ? " - 결제 금액이 환불됩니다." : "";
 	}
 
 	private static String header(ConsumerRecord<String, String> record, String name) {

@@ -1,10 +1,15 @@
 package com.example.ticketing.reservation;
 
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 
 /**
@@ -21,6 +26,36 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
 
 	/** select count(*) from reservation where seat_id = ? (연관 엔티티의 id로도 메서드 이름 쿼리가 된다) */
 	long countBySeatId(Long seatId);
+
+	/**
+	 * 상태를 바꾸기 전에 예매 행을 잠근다. 결제 확정과 취소(사용자/자동)가 겹쳐도 한쪽이 끝난 뒤의 상태를 보고 판단한다.
+	 * 잠그지 않으면 둘 다 PENDING을 읽고 나중에 쓴 쪽이 이겨서, 결제된 예매의 좌석이 풀릴 수 있다.
+	 */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select r from Reservation r where r.id = :id")
+	Optional<Reservation> findByIdForUpdate(Long id);
+
+	/** 결제 시간이 지난 예매의 id (부분 인덱스 idx_reservation_pending을 탄다) */
+	@Query("""
+			select r.id from Reservation r
+			 where r.status = com.example.ticketing.reservation.ReservationStatus.PENDING
+			   and r.reservedAt < :cutoff
+			 order by r.reservedAt
+			""")
+	List<Long> findOverdueIds(LocalDateTime cutoff, Limit limit);
+
+	/**
+	 * 아직도 결제 대기면 잠그고 가져온다. 그 사이 결제/취소됐거나, 지금 누가 처리 중(SKIP LOCKED)이면 비어 있다.
+	 * 앱이 여러 대여도 같은 예매를 두 번 취소하지 않는다.
+	 */
+	@Query(value = """
+			select * from reservation
+			 where id = :id
+			   and status = 'PENDING'
+			   and reserved_at < :cutoff
+			   for update skip locked
+			""", nativeQuery = true)
+	Optional<Reservation> lockOverdue(Long id, LocalDateTime cutoff);
 
 	/**
 	 * JPQL + join fetch: 예매, 좌석, 공연을 조인 한 번으로 가져온다(N+1 해결).
