@@ -1,6 +1,6 @@
-# Windows용 네이티브 실행 파일을 만들어 Releases에 올린다.
-# 실행: git tag native-v1 && git push origin native-v1
-# 비밀번호와 서버 주소는 들어가지 않는다. 실행할 때 옆에 있는 config/ 폴더에서 읽는다.
+# Windows용 네이티브 실행 파일을 만들어 Releases에 올린다. 실제로 뜨는지 확인한 것만 올린다.
+# 실행: git tag native-v2 && git push origin native-v2  (번호는 매번 새로)
+# 비밀번호와 서버 주소는 들어가지 않는다. 실행할 때 현재 폴더의 config/ 에서 읽는다.
 name: native
 
 on:
@@ -9,6 +9,12 @@ on:
 
 permissions:
   contents: write # Releases에 올리기
+
+env:
+  # setup-graalvm의 java-version: '25'는 25.0.2를 고르는데, 그 버전으로 만든 앱은 뜨는 도중 GC에서 죽는다.
+  # 25.0.5.1에서는 정상이라 버전을 고정해서 직접 받는다.
+  GRAALVM_URL: https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.6.5.1/graalvm-community-jdk-25i6-25.0.5.1_windows-x64_bin.zip
+  GRAALVM_SHA256: 1f534c46337f838880553c47f973a3d769b4058036288afcec930e2abddf06a1
 
 jobs:
   windows:
@@ -20,40 +26,48 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: graalvm/setup-graalvm@v1
-        with:
-          java-version: '25'
-          distribution: graalvm-community
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          cache: gradle
-          native-image-job-reports: 'true'
+      - name: Install GraalVM
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sfL -o graalvm.zip "$GRAALVM_URL"
+          echo "$GRAALVM_SHA256 *graalvm.zip" | sha256sum -c
+          7z x -bd -ograalvm graalvm.zip > /dev/null
+          home=$(cygpath -w "$PWD"/graalvm/*/)
+          echo "GRAALVM_HOME=$home" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$home" >> "$GITHUB_ENV"
 
       - name: Build
         run: |
           set -o pipefail
           ./gradlew.bat nativeCompile --no-daemon 2>&1 | tee build.log
 
-      # 로그 전체는 로그인해야 볼 수 있어서, 오류 부분만 공개되는 주석으로 남긴다
-      - name: Show errors
-        if: failure()
+      # Redis와 Kafka는 없어도 뜬다. DB는 Flyway와 Hibernate 검증 때문에 필요하다.
+      - name: Start test
         run: |
-          test -f build.log || exit 0
-          text=$(grep -nE 'rror|FAILED|went wrong|Caused by|xception' build.log | tail -40 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-          echo "::error title=native build::$text"
+          "$PGBIN/initdb" -D "$RUNNER_TEMP/pg" -A trust -U postgres -E UTF8 --locale=C > /dev/null
+          "$PGBIN/pg_ctl" -D "$RUNNER_TEMP/pg" -o "-p 55432" -l pg.log -w start
+          "$PGBIN/psql" -p 55432 -h localhost -U postgres -c "create role ticketing login" -c "create database ticketing owner ticketing"
+          export DB_URL=jdbc:postgresql://localhost:55432/ticketing
+          timeout 90 build/native/nativeCompile/ticketing.exe > run.log 2>&1 || true
+          grep 'Started TicketingApplication' run.log
+          ! grep '^Fatal error' run.log
 
-      - name: Summary
+      # 로그 전체는 로그인해야 볼 수 있어서, 필요한 부분만 공개되는 주석으로 남긴다
+      - name: Report
+        if: always()
         run: |
-          text=$(grep -E 'Finished generating|Peak RSS|image heap|code area|in total|BUILD' build.log | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-          echo "::notice title=native build::$text"
-          ls -l build/native/nativeCompile
+          note() { cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
+          touch build.log run.log
+          echo "::notice title=build::$(grep -E 'Java version|Finished generating|Peak RSS|in total image size|^BUILD|rror:|went wrong|Caused by' build.log | tail -30 | note)"
+          echo "::notice title=start test::$(grep -E 'Started TicketingApplication|^Fatal error|APPLICATION FAILED|Caused by' run.log | tail -10 | note)"
 
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd build/native/nativeCompile
-          7z a -tzip ticketing-windows-x64.zip ./*.exe $(ls ./*.dll 2>/dev/null)
+          7z a -tzip ticketing-windows-x64.zip ./*.exe ./*.dll
           sha256sum ticketing-windows-x64.zip | tee ticketing-windows-x64.zip.sha256
           gh release create "$GITHUB_REF_NAME" ticketing-windows-x64.zip ticketing-windows-x64.zip.sha256 \
             --repo "$GITHUB_REPOSITORY" --prerelease --title "$GITHUB_REF_NAME" \
-            --notes "Windows x64 네이티브 실행 파일 (GraalVM 25, 학습용). 커밋 $GITHUB_SHA"
+            --notes "Windows x64 네이티브 실행 파일 (GraalVM CE 25.0.5.1, 학습용). 커밋 $GITHUB_SHA"
