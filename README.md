@@ -232,6 +232,11 @@ ReservationEventConsumer (@KafkaListener, 파티션 3개 / 소비자 3개)
 
 **경보 규칙** ([alerts.yml](monitoring/prometheus/alerts.yml)): Outbox 적체 2분, PG 장애, 5xx 5% 초과, DB 커넥션 대기.
 앱 다운 경보는 앱을 필요할 때만 띄우는 운영 방식이라 주석 처리해 두었다 (상시 운영 시 다시 켠다).
+- **첫 오류를 놓치지 않기**: 5xx 지표는 오류가 처음 난 순간에야 생긴다. 이전 값이 없으면 `rate()`/`increase()`가 0이 되어 첫 오류를 놓치므로, "없으면 0"으로 미리 기록해 둔 값(recording rule)으로 계산한다.
+- **규칙 테스트** ([alerts.test.yml](monitoring/prometheus/alerts.test.yml)): 가짜 지표를 넣어 언제 울리는지 확인한다. 앱이나 실제 장애가 필요 없다.
+  ```bash
+  sudo docker exec prometheus promtool test rules /etc/prometheus/alerts.test.yml
+  ```
 
 **경보 메일** ([alertmanager.example.yml](monitoring/alertmanager/alertmanager.example.yml)): 규칙 검사는 Prometheus가, 묶기/반복/발송은 Alertmanager가 맡는다.
 - 같은 종류는 한 통으로 묶고, 계속 울리면 4시간마다 다시, 해결되면 해제 메일을 보낸다.

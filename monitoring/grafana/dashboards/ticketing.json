@@ -204,7 +204,7 @@
     {
       "type": "stat",
       "title": "5xx 비율",
-      "description": "",
+      "description": "최근 5분. HighErrorRate 경보와 같은 값을 본다 (상태 확인과 모의 결제사는 제외).",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -223,13 +223,14 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(http_server_requests_seconds_count{application=\"ticketing\",status=~\"5..\"}[5m])) / sum(rate(http_server_requests_seconds_count{application=\"ticketing\"}[5m]))",
+          "expr": "sum(increase(instance:ticketing_http_errors:sum[5m])) / (sum(increase(instance:ticketing_http_requests:sum[5m])) > 0)",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
+          "noValue": "요청 없음",
           "thresholds": {
             "mode": "absolute",
             "steps": [

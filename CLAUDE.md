@@ -69,6 +69,7 @@ Redis 8 · Kafka 4.3 · Micrometer/Prometheus/Grafana · Gradle 9 (Kotlin DSL). 
 - 테스트는 실제 서버(테스트 DB, Redis, Kafka)를 쓴다. Kafka가 꺼져 있으면 알림 관련 테스트가 실패하니, 실패 시 먼저 서버 연결을 확인한다.
 - `config/application-test.properties`가 테스트 DB를 가리킨다. 없으면 `TestDatabaseGuard`가 테스트를 멈춘다 (운영 DB 보호).
 - 테스트에서는 Outbox 자동 릴레이가 꺼져 있고 `OutboxRelay.publishPending()`을 직접 부른다. 예매 자동 취소와 결제 대사도 꺼져 있고 `ReservationExpirer`, `PaymentReconciler`를 직접 부른다.
+- 경보 규칙(`alerts.yml`)을 고치면 `alerts.test.yml`도 맞추고, 모니터링 서버에서 `docker exec prometheus promtool test rules /etc/prometheus/alerts.test.yml`로 확인한다.
 - 코드가 안 바뀌면 Gradle이 이전 결과를 재사용한다. 서버 설정만 바꾸고 확인할 때는 `--rerun`을 붙인다.
 
 ## 운영 DB 확인용 데이터

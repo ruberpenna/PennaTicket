@@ -3,6 +3,24 @@
 groups:
   - name: ticketing
     rules:
+      # 미리 계산해 두는 값 (recording rule). HighErrorRate 경보와 대시보드의 "5xx 비율"이 쓴다.
+      #
+      # 5xx 횟수 지표는 오류가 처음 난 순간에야 생긴다. 이전 값이 없으면 increase()가 0으로 계산해서 첫 오류를 놓친다.
+      # 그래서 주소별 횟수를 먼저 더하고, 아직 하나도 없으면 0으로 기록한다 → 첫 오류가 "0에서 1로 늘었다"로 보인다.
+      # - 0은 앱에 연결될 때(up == 1)만 넣는다. 항상 넣으면, 앱은 그대로인데 연결만 끊겼다 돌아왔을 때
+      #   예전 오류가 0에서 한꺼번에 늘어난 것처럼 보여 잘못 울린다.
+      # - 보통은 increase()를 먼저 하고 더한다. 여기서는 앱(instance)별로 더해서, 재시작하면 모두 함께 0이 되므로 괜찮다.
+      # - /actuator(상태 확인, 지표 수집)와 /mock-pg(외부 결제사 역할)는 우리 서비스의 응답이 아니라서 뺀다.
+      - record: instance:ticketing_http_requests:sum
+        expr: |
+          sum by (instance) (http_server_requests_seconds_count{job="ticketing",uri!~"/actuator.*|/mock-pg.*"})
+            or sum by (instance) (up{job="ticketing"} == 1) * 0
+
+      - record: instance:ticketing_http_errors:sum
+        expr: |
+          sum by (instance) (http_server_requests_seconds_count{job="ticketing",status=~"5..",uri!~"/actuator.*|/mock-pg.*"})
+            or sum by (instance) (up{job="ticketing"} == 1) * 0
+
       # TicketingDown(앱 다운) 경보는 꺼 둔다.
       # 이 프로젝트는 앱을 개발할 때만 띄우므로(run.bat) 꺼져 있는 게 정상 상태다.
       # 상시 운영하게 되면 아래 주석을 풀어서 다시 켠다.
@@ -31,10 +49,10 @@ groups:
           summary: "결제사(PG) 통신 실패 발생"
 
       - alert: HighErrorRate
-        # 최근 5분 응답 중 5xx 비율이 5% 초과
+        # 최근 5분 응답 중 5xx 비율이 5% 초과. 요청이 적을 때는 한 건만 나도 울린다.
         expr: |
-          sum(rate(http_server_requests_seconds_count{job="ticketing",status=~"5.."}[5m]))
-            / sum(rate(http_server_requests_seconds_count{job="ticketing"}[5m])) > 0.05
+          increase(instance:ticketing_http_errors:sum[5m])
+            / increase(instance:ticketing_http_requests:sum[5m]) > 0.05
         for: 2m
         labels: { severity: critical }
         annotations:

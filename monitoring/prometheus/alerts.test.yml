@@ -1,0 +1,101 @@
+# 경보 규칙 테스트. 앱이나 실제 장애 없이, 가짜 지표를 넣어 언제 울리는지 확인한다.
+#   docker exec prometheus promtool test rules /etc/prometheus/alerts.test.yml
+# values 읽는 법: '1x4' = 1이 다섯 번, '0+2x3' = 0 2 4 6, '_x3' = 값 없음 세 번, stale = 지표가 사라짐 (한 칸 = 15초)
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: 앱을 켠 뒤 처음 난 5xx도 2분 뒤 울리고, 5분이 지나면 풀린다
+    interval: 15s
+    input_series:
+      - series: 'up{job="ticketing",instance="app"}'
+        values: '1x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="app",uri="/api/reservations/{reservationId}/payment",status="503"}'
+        values: '_x20 1x40'     # 5분에 처음 생긴다
+    alert_rule_test:
+      - eval_time: 6m45s
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 7m15s
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: app }
+            exp_annotations: { summary: "서버 오류(5xx) 비율 100%" }
+      - eval_time: 10m15s
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  - name: 재시작한 뒤 같은 주소에서 다시 난 첫 5xx도 울린다
+    interval: 15s
+    input_series:
+      - series: 'up{job="ticketing",instance="app"}'
+        values: '1x20 0x3 1x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="app",uri="/api/performances",status="500"}'
+        values: '3x20 stale _x23 1x40'   # 재시작 전 3번, 재시작하고 5분 뒤 1번
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 13m30s
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: app }
+            exp_annotations: { summary: "서버 오류(5xx) 비율 100%" }
+
+  - name: 앱은 그대로인데 연결만 끊겼다 돌아오면 예전 오류로 울리지 않는다
+    interval: 15s
+    input_series:
+      - series: 'up{job="ticketing",instance="app"}'
+        values: '1x20 0x39 1x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="app",uri="/api/performances",status="500"}'
+        values: '4x20 stale _x39 4x60'
+    alert_rule_test:
+      - eval_time: 17m45s
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  - name: 상태 확인 503과 모의 결제사의 오류는 우리 서비스의 오류로 세지 않는다
+    interval: 15s
+    input_series:
+      - series: 'up{job="ticketing",instance="app"}'
+        values: '1x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="app",uri="/actuator/health",status="503"}'
+        values: '_x4 1x55'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="app",uri="/mock-pg/v1/payments",status="504"}'
+        values: '_x4 3x55'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="app",uri="/api/performances",status="200"}'
+        values: '_x4 1x55'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 5m45s
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  - name: 요청이 많을 때 5xx가 2.5%면 조용하고 10%면 울린다
+    interval: 15s
+    input_series:
+      - series: 'up{job="ticketing",instance="quiet"}'
+        values: '1x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="quiet",uri="/api/performances",status="200"}'
+        values: '0+39x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="quiet",uri="/api/performances",status="500"}'
+        values: '0+1x60'
+      - series: 'up{job="ticketing",instance="noisy"}'
+        values: '1x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="noisy",uri="/api/performances",status="200"}'
+        values: '0+9x60'
+      - series: 'http_server_requests_seconds_count{job="ticketing",instance="noisy",uri="/api/performances",status="500"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: noisy }
+            exp_annotations: { summary: "서버 오류(5xx) 비율 10%" }
