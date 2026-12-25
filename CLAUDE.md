@@ -21,6 +21,7 @@
 | 10 | 리프레시 토큰(회전, 재사용 감지) + 로그아웃. 액세스 토큰 30분, 리프레시 토큰 14일. 로그인이 Redis에 의존 | `LoginSessionStore`, `RevokedSessionValidator` |
 | 11 | Alertmanager로 경보를 Gmail로 받기. 주소와 앱 비밀번호는 서버의 git 제외 파일(`setup.sh`가 생성) | `monitoring/alertmanager/` |
 | 리뷰 | 8~11단계 코드리뷰에서 나온 5건 수정: 한 주문의 PG 오류가 대사 전체를 막던 문제, 주기 작업 스레드 분리, 재발급 중 DB 오류 시 로그아웃되던 문제, `sid`만 알면 남의 로그인을 끊을 수 있던 문제, 로그아웃 기록 유지 시간 | `PaymentReconciler`, `SchedulingConfig`, `LoginSessionStore` |
+| 보너스 | GraalVM 네이티브 이미지. `native-v*` 태그를 올리면 GitHub Actions가 Windows exe를 만들어 Releases에 올린다. 기동 35초 → 2.2초, 메모리 443MB → 159MB | `.github/workflows/native.yml`, `NativeImageConfig` |
 | 정리 | 서버 주소를 `config/`로 분리(공개 대비), `TestDatabaseGuard`, `run.bat`, JWT 키 고정 | `config-example/` |
 
 Flyway 마이그레이션은 V1~V9까지 운영/테스트 DB 모두 적용됨. 운영 DB에는 샘플 공연 1개(레미제라블, 30석)만 있고 회원·예매는 비어 있다.
@@ -31,8 +32,7 @@ Flyway 마이그레이션은 V1~V9까지 운영/테스트 DB 모두 적용됨. �
 - Redis 분산 락은 직접 구현(SET NX PX + Lua 해제, 대기하지 않는 try-lock). 대기 스핀 락은 300명 경합에서 8초 걸려 버렸다.
 
 ## 남은 작업
-우선순위 순. 사용자가 고르면 진행한다.
-1. **네이티브 이미지 (보너스)**: GraalVM 네이티브 이미지 빌드. 기동 시간·메모리 비교.
+계획했던 단계는 모두 끝났다. 다음에 할 것은 사용자가 정한다.
 
 알려진 한계 (지금은 그대로 둠)
 - 첫 커밋(9b2d77e) 기록에는 사설 IP가 남아 있다. 사설망 주소라 지우지 않기로 했다.
@@ -72,7 +72,14 @@ Redis 8 · Kafka 4.3 · Micrometer/Prometheus/Grafana · Gradle 9 (Kotlin DSL). 
 - 테스트에서는 Outbox 자동 릴레이가 꺼져 있고 `OutboxRelay.publishPending()`을 직접 부른다. 예매 자동 취소와 결제 대사도 꺼져 있고 `ReservationExpirer`, `PaymentReconciler`를 직접 부른다.
 - 경보 규칙(`alerts.yml`)을 고치면 `alerts.test.yml`도 맞추고, 모니터링 서버에서 `docker exec prometheus promtool test rules /etc/prometheus/alerts.test.yml`로 확인한다.
 - `@Scheduled` 작업을 추가하면 `SchedulingConfig`의 스레드 수(`JOB_COUNT`)도 늘리고 `ScheduledJobsTest`에 넣는다.
+- 앱을 테스트 DB에 붙여 띄울 때는 `--ticketing.reservation.payment-timeout=3650d`를 준다. 예전 시험이 남긴 결제 대기 예매가 1만 8천 건쯤 있어서, 그냥 띄우면 자동 취소와 알림이 끝없이 쌓인다.
+- 앱을 끈 뒤 회원을 지우면 처리 완료로 남지 않은 Kafka 이벤트가 다음에 다시 와서 재시도로 알림이 밀린다. 알림이 다 저장된 걸 확인하고 끈다.
 - 코드가 안 바뀌면 Gradle이 이전 결과를 재사용한다. 서버 설정만 바꾸고 확인할 때는 `--rerun`을 붙인다.
+
+## 네이티브 이미지
+- 이 PC에서는 빌드하지 않는다 (GraalVM과 C++ 도구가 없고 메모리가 모자란다). 태그를 올려 GitHub에서 빌드한다.
+- JSON으로 바꾸는 타입을 `ResponseEntity<?>`로 돌려주거나 코드에서 직접 읽으면 `NativeImageConfig`에 추가한다. JVM 테스트로는 빠진 것을 알 수 없다.
+- GraalVM 버전을 바꾸면 GitHub의 기동 시험이 통과하는지 확인한다 (25.0.2는 GC에서 죽는다).
 
 ## 운영 DB 확인용 데이터
 - 앱 동작을 실제로 확인하느라 운영 DB(`ticketing`)에 회원/예매를 만들었으면 **끝난 뒤 반드시 지운다**

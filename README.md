@@ -292,6 +292,29 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
 - **사전 확인(락 전에 좌석 조회)은 동시에 몰리는 순간엔 소용없었다.** 모두가 확인하는 시점엔 아직 빈 좌석이기 때문.
 - 이 규모(단일 DB, 서버 1대)에서는 DB만으로 충분히 빠르다. Redis 락은 DB가 병목이 되거나 서버가 여러 대일 때, 혹은 대기열·좌석 선점(TTL) 같은 Redis 고유 기능과 함께 쓸 때 의미가 커진다.
 
+## GraalVM 네이티브 이미지
+JVM 없이 바로 실행되는 Windows용 exe로 만든다. 빌드에 메모리가 8~11GB 필요해서 GitHub Actions([native.yml](.github/workflows/native.yml))가 대신 만든다.
+`native-v*` 태그를 올리면 빌드하고, 실제로 뜨는지 확인한 것만 [Releases](https://github.com/ruberpenna/PennaTicket/releases)에 올린다 (약 15분).
+```bash
+git tag native-v3 && git push origin native-v3   # 번호는 매번 새로
+```
+zip을 풀어 `ticketing.exe`를 `config/` 폴더가 있는 위치에서 실행한다.
+
+| (개발 PC, 번갈아 3번씩 띄운 중앙값) | JVM 21 | 네이티브 |
+|---|---|---|
+| 실행부터 첫 응답까지 | 35.0초 | **2.2초** |
+| 메모리(Working Set), 기동 직후 | 443MB | **159MB** |
+| 메모리, 조회 300번 뒤 | 480MB | **160MB** |
+| 조회 1번 (순서대로 300번 평균) | **35ms** | 42ms |
+| 빌드 | 1분 안팎 | 13분 (GitHub 서버) |
+
+기동과 메모리는 네이티브가, 오래 떠 있을 때의 처리 속도는 실행하면서 최적화하는 JVM이 유리하다. 조회 시간은 가볍게 잰 값이라 참고만 한다.
+
+- **리플렉션 힌트**: 네이티브는 빌드할 때 쓰이는 코드만 남긴다. `ResponseEntity<?>` 본문처럼 선언만 봐서는 알 수 없는 타입은 [NativeImageConfig](src/main/java/com/example/ticketing/config/NativeImageConfig.java)에 적는다.
+- **지연 로딩**: 실행 중에 프록시 클래스를 만들 수 없어서 Hibernate Gradle 플러그인이 빌드할 때 엔티티에 넣어 둔다.
+- **빌드할 때 굳는 설정**: `@ConditionalOn...`은 빌드 시점에 정해진다. 그래서 `ticketing.*.enabled`는 실행할 때 바꿔도 소용없다. 주소, 시간 같은 값은 바꿀 수 있다.
+- **GraalVM 버전**: 25.0.2로 만든 앱은 뜨는 도중 GC에서 매번 죽었고, 25.0.5.1에서는 정상이라 버전을 고정했다. `native-v1`이 25.0.2로 만든 것이라 실행되지 않는다.
+
 ## 예전 vs 지금 (이 프로젝트에서 쓰인 곳)
 | 예전 (Spring 3~4) | 지금 | 위치 |
 |---|---|---|
@@ -341,4 +364,4 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
 - [x] 8. 결제하지 않은 예매 자동 취소 (`@Scheduled`)
 - [x] 9. 결제 결과 대사 (PG 조회 API), 취소/이중 결제 시 환불 오류 수정
 - [x] 10. 리프레시 토큰(회전, 재사용 감지)과 로그아웃 (Redis)
-- [ ] 11. (보너스) GraalVM 네이티브 이미지 빌드
+- [x] 11. (보너스) GraalVM 네이티브 이미지 빌드, JVM과 기동 시간·메모리 비교
