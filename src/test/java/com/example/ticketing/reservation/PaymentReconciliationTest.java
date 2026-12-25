@@ -1,0 +1,277 @@
+package com.example.ticketing.reservation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.time.LocalDateTime;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import com.example.ticketing.TestMembers;
+import com.example.ticketing.common.BusinessException;
+import com.example.ticketing.common.ErrorCode;
+import com.example.ticketing.member.MemberRepository;
+import com.example.ticketing.outbox.OutboxEvent;
+import com.example.ticketing.outbox.OutboxEventRepository;
+import com.example.ticketing.payment.PaymentClient.PaymentStatusResponse;
+import com.example.ticketing.payment.PaymentGateway;
+import com.example.ticketing.performance.Performance;
+import com.example.ticketing.performance.PerformanceRepository;
+import com.example.ticketing.performance.Seat;
+import com.example.ticketing.performance.SeatGrade;
+import com.example.ticketing.performance.SeatRepository;
+import com.example.ticketing.performance.SeatStatus;
+import com.example.ticketing.reservation.ReservationResult.Reserved;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * 결제 결과를 모르는 상황(타임아웃)과 결제/취소가 겹치는 상황에서 우리 DB와 PG가 어긋나지 않는지 확인한다.
+ * 다른 테스트의 데이터를 건드리지 않게, 대사 대상은 요청 시각을 2000년으로 되돌린 예매뿐이다.
+ */
+@SpringBootTest(webEnvironment = WebEnvironment.DEFINED_PORT)
+@ActiveProfiles("test")
+class PaymentReconciliationTest {
+
+	private static final LocalDateTime LONG_AGO = LocalDateTime.of(2000, 2, 1, 0, 0);
+
+	private static final LocalDateTime CUTOFF = LONG_AGO.plusMinutes(1);
+
+	@DynamicPropertySource
+	static void properties(DynamicPropertyRegistry registry) throws IOException {
+		try (ServerSocket socket = new ServerSocket(0)) {
+			int port = socket.getLocalPort();
+			registry.add("server.port", () -> port);
+		}
+		registry.add("spring.http.serviceclient.payment.read-timeout", () -> "500ms");
+		registry.add("ticketing.mock-pg.slow-response-delay", () -> "1s");
+	}
+
+	@Autowired
+	PaymentReconciler reconciler;
+
+	@Autowired
+	ReservationExpirer expirer;
+
+	@Autowired
+	ReservationPaymentService paymentService;
+
+	@Autowired
+	ReservationService reservationService;
+
+	@Autowired
+	PaymentGateway paymentGateway;
+
+	@Autowired
+	ReservationRepository reservationRepository;
+
+	@Autowired
+	OutboxEventRepository outboxEventRepository;
+
+	@Autowired
+	PerformanceRepository performanceRepository;
+
+	@Autowired
+	SeatRepository seatRepository;
+
+	@Autowired
+	MemberRepository memberRepository;
+
+	@Autowired
+	JdbcTemplate jdbc;
+
+	private Performance performance;
+
+	private Long memberId;
+
+	private Long id;
+
+	@BeforeEach
+	void 결제_대기_예매를_하나_만든다() {
+		performance = performanceRepository
+			.save(new Performance("대사 테스트", "테스트홀", LocalDateTime.now().plusDays(3)));
+		memberId = TestMembers.create(memberRepository);
+		id = reserve("1");
+	}
+
+	@Test
+	void 승인됐는데_응답을_못_받은_결제는_대사로_확정된다() {
+		payAndLoseResponse();
+		assertThat(status(id)).isEqualTo(ReservationStatus.PENDING);
+		assertThat(pgStatus(id)).as("돈은 이미 빠져나갔다").isEqualTo("APPROVED");
+
+		reconcileNow();
+
+		Reservation reservation = reservationRepository.findById(id).orElseThrow();
+		assertThat(reservation.getStatus()).isEqualTo(ReservationStatus.CONFIRMED);
+		assertThat(reservation.getPaymentKey()).startsWith("pay_");
+		assertThat(reservation.getPaymentRequestedAt()).isNull();
+		assertThat(outboxEventRepository.findByAggregateTypeAndAggregateIdOrderById("Reservation", id))
+			.extracting(OutboxEvent::getEventType)
+			.containsExactly("Confirmed");
+	}
+
+	@Test
+	void 결과를_모르는_동안에는_시간이_지나도_자동_취소하지_않는다() {
+		payAndLoseResponse();
+		jdbc.update("update reservation set reserved_at = ? where id = ?", LONG_AGO, id);
+
+		expirer.cancelReservedBefore(CUTOFF);
+		assertThat(status(id)).isEqualTo(ReservationStatus.PENDING);
+
+		reconcileNow();
+		assertThat(status(id)).isEqualTo(ReservationStatus.CONFIRMED);
+	}
+
+	@Test
+	void 결과를_모르는_사이_사용자가_취소했으면_대사가_환불한다() {
+		payAndLoseResponse();
+		paymentService.cancel(id, memberId);
+		assertThat(pgStatus(id)).isEqualTo("APPROVED");
+
+		reconcileNow();
+
+		assertThat(pgStatus(id)).isEqualTo("CANCELLED");
+		assertThat(status(id)).isEqualTo(ReservationStatus.CANCELLED);
+		assertThat(requestedAt(id)).isNull();
+	}
+
+	@Test
+	void 거절된_결제는_대사_뒤에_자동_취소_대상이_된다() {
+		assertThatThrownBy(() -> paymentService.pay(id, memberId, "tok_declined")).isInstanceOf(BusinessException.class);
+		jdbc.update("update reservation set reserved_at = ? where id = ?", LONG_AGO, id);
+
+		reconcileNow();
+		assertThat(status(id)).isEqualTo(ReservationStatus.PENDING);
+		assertThat(requestedAt(id)).isNull();
+
+		expirer.cancelReservedBefore(CUTOFF);
+		assertThat(status(id)).isEqualTo(ReservationStatus.CANCELLED);
+	}
+
+	@Test
+	void 방금_요청한_결제는_아직_건드리지_않는다() {
+		payAndLoseResponse();
+
+		reconciler.reconcileRequestedBefore(CUTOFF);
+		reservationService.clearPaymentRequest(id, CUTOFF); // PG에 묻는 사이 새로 결제를 시도한 경우
+
+		assertThat(status(id)).isEqualTo(ReservationStatus.PENDING);
+		assertThat(requestedAt(id)).isNotNull();
+	}
+
+	@Test
+	void 결제_시간이_지난_예매는_자동_취소_전이라도_결제를_받지_않는다() {
+		jdbc.update("update reservation set reserved_at = ? where id = ?", LocalDateTime.now().minusMinutes(11), id);
+
+		assertThatThrownBy(() -> paymentService.pay(id, memberId, "tok_success"))
+			.isInstanceOfSatisfying(BusinessException.class,
+					e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.RESERVATION_NOT_PAYABLE));
+		assertThat(pgStatus(id)).isEqualTo("NONE");
+	}
+
+	@Test
+	void 환불을_확인하는_사이_결제가_확정되면_그대로_취소하지_않는다() {
+		assertThat(reservationService.findPaymentKeyToRefund(id, memberId)).isNull(); // 환불할 것 없음으로 판단한 직후
+		paymentService.pay(id, memberId, "tok_success"); // 결제가 확정됨
+
+		assertThat(reservationService.cancel(id, memberId, null)).isFalse();
+		assertThat(status(id)).isEqualTo(ReservationStatus.CONFIRMED);
+	}
+
+	@Test
+	void 결제와_취소가_동시에_일어나도_취소된_예매의_돈은_남지_않는다() throws Exception {
+		for (int i = 0; i < 20; i++) {
+			Long target = reserve("C" + i);
+			race(() -> paymentService.pay(target, memberId, "tok_success"), () -> {
+				paymentService.cancel(target, memberId);
+				return null;
+			});
+
+			// 취소는 항상 성공한다. 결제가 먼저 됐든 나중에 됐든 PG에 승인된 채로 남으면 안 된다.
+			assertThat(status(target)).isEqualTo(ReservationStatus.CANCELLED);
+			assertThat(pgStatus(target)).as("%d번째", i).isIn("NONE", "CANCELLED");
+			assertThat(seatStatus(target)).isEqualTo(SeatStatus.AVAILABLE);
+		}
+	}
+
+	@Test
+	void 결제_버튼을_동시에_두_번_눌러도_확정된_결제가_환불되지_않는다() throws Exception {
+		for (int i = 0; i < 20; i++) {
+			Long target = reserve("D" + i);
+			race(() -> paymentService.pay(target, memberId, "tok_success"),
+					() -> paymentService.pay(target, memberId, "tok_success"));
+
+			assertThat(status(target)).isEqualTo(ReservationStatus.CONFIRMED);
+			assertThat(pgStatus(target)).as("%d번째", i).isEqualTo("APPROVED");
+		}
+	}
+
+	/** 두 작업을 동시에 시작한다. 업무 예외(이미 취소됨, 결제 불가)는 정상적인 결과라 무시하고, 나머지 예외는 테스트를 실패시킨다. */
+	private static void race(Callable<?> first, Callable<?> second) throws Exception {
+		CyclicBarrier start = new CyclicBarrier(2);
+		try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+			Future<?> a = executor.submit(() -> runAfter(start, first));
+			Future<?> b = executor.submit(() -> runAfter(start, second));
+			a.get();
+			b.get();
+		}
+	}
+
+	private static Object runAfter(CyclicBarrier start, Callable<?> task) throws Exception {
+		start.await();
+		try {
+			return task.call();
+		}
+		catch (BusinessException e) {
+			return e;
+		}
+	}
+
+	private void payAndLoseResponse() {
+		assertThatThrownBy(() -> paymentService.pay(id, memberId, "tok_lost_response"))
+			.isInstanceOfSatisfying(BusinessException.class,
+					e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PAYMENT_UNAVAILABLE));
+	}
+
+	/** 요청한 지 오래된 것처럼 만들고 대사를 돌린다 */
+	private void reconcileNow() {
+		jdbc.update("update reservation set payment_requested_at = ? where id = ?", LONG_AGO, id);
+		reconciler.reconcileRequestedBefore(CUTOFF);
+	}
+
+	private Long reserve(String seatNumber) {
+		Long seatId = seatRepository.save(new Seat(performance, "F", seatNumber, SeatGrade.S, 99_000)).getId();
+		return ((Reserved) reservationService.reserve(seatId, memberId)).reservationId();
+	}
+
+	private ReservationStatus status(Long reservationId) {
+		return reservationRepository.findById(reservationId).orElseThrow().getStatus();
+	}
+
+	private LocalDateTime requestedAt(Long reservationId) {
+		return reservationRepository.findById(reservationId).orElseThrow().getPaymentRequestedAt();
+	}
+
+	private String pgStatus(Long reservationId) {
+		return paymentGateway.find("R-" + reservationId).map(PaymentStatusResponse::status).orElse("NONE");
+	}
+
+	private SeatStatus seatStatus(Long reservationId) {
+		Long seatId = jdbc.queryForObject("select seat_id from reservation where id = ?", Long.class, reservationId);
+		return seatRepository.findById(seatId).orElseThrow().getStatus();
+	}
+
+}

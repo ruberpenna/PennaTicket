@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -34,17 +35,20 @@ public class ReservationService {
 	private final LockStrategy defaultStrategy;
 	private final ApplicationEventPublisher events;
 	private final TicketingMetrics metrics;
+	private final Duration paymentTimeout;
 
 	/** SeatReserver 구현 빈 5개가 List로 주입된다 → 전략별 Map으로 정리 */
 	public ReservationService(ReservationRepository reservationRepository, List<SeatReserver> seatReservers,
 			@Value("${ticketing.reservation.lock-strategy:PESSIMISTIC}") LockStrategy defaultStrategy,
-			ApplicationEventPublisher events, TicketingMetrics metrics) {
+			ApplicationEventPublisher events, TicketingMetrics metrics,
+			@Value("${ticketing.reservation.payment-timeout:10m}") Duration paymentTimeout) {
 		this.reservationRepository = reservationRepository;
 		this.seatReservers = seatReservers.stream()
 			.collect(Collectors.toUnmodifiableMap(SeatReserver::strategy, Function.identity()));
 		this.defaultStrategy = defaultStrategy;
 		this.events = events;
 		this.metrics = metrics;
+		this.paymentTimeout = paymentTimeout;
 	}
 
 	/** 설정(ticketing.reservation.lock-strategy)에 지정된 방식으로 좌석을 잡는다. */
@@ -61,12 +65,20 @@ public class ReservationService {
 		return result;
 	}
 
+	/**
+	 * @param refundedPaymentKey 호출한 쪽이 이미 환불한 결제. 환불한 게 없으면 null
+	 * @return 취소했으면 true. 환불을 확인하는 사이 결제가 확정됐으면 취소하지 않고 false (환불부터 다시 해야 한다)
+	 */
 	@Transactional
-	public void cancel(Long reservationId, Long memberId) {
+	public boolean cancel(Long reservationId, Long memberId, String refundedPaymentKey) {
 		Reservation reservation = checkOwner(reservationRepository.findByIdForUpdate(reservationId), memberId);
+		if (!Objects.equals(reservation.getPaymentKey(), refundedPaymentKey)) {
+			return false;
+		}
 		boolean refunded = reservation.getPaymentKey() != null;
 		reservation.cancel();
 		events.publishEvent(ReservationEvent.cancelled(reservation, refunded));
+		return true;
 	}
 
 	/**
@@ -84,13 +96,17 @@ public class ReservationService {
 		return overdue.isPresent();
 	}
 
-	/** 결제에 필요한 정보만 꺼내고 트랜잭션은 바로 끝낸다. PG 호출은 트랜잭션 밖에서 한다. */
-	@Transactional(readOnly = true)
+	/**
+	 * 결제를 요청한다고 DB에 남기고 트랜잭션은 바로 끝낸다. PG 호출은 트랜잭션 밖에서 한다.
+	 * 결제 시간이 지났으면 자동 취소 전이라도 받지 않는다 (결제를 계속 시도하며 좌석을 붙잡는 것을 막는다).
+	 */
+	@Transactional
 	public PaymentTarget preparePayment(Long reservationId, Long memberId) {
-		Reservation reservation = getOwnedReservation(reservationId, memberId);
-		if (!reservation.isPending()) {
+		Reservation reservation = checkOwner(reservationRepository.findByIdForUpdate(reservationId), memberId);
+		if (reservation.getReservedAt().isBefore(LocalDateTime.now().minus(paymentTimeout))) {
 			throw new BusinessException(ErrorCode.RESERVATION_NOT_PAYABLE);
 		}
+		reservation.requestPayment();
 		return new PaymentTarget(reservation.orderId(), reservation.getSeat().getPrice());
 	}
 
@@ -99,11 +115,22 @@ public class ReservationService {
 		// 잠그고 읽는다: PG 승인을 기다리는 사이 자동 취소됐다면 여기서 예외 → 호출한 쪽이 PG 결제를 되돌린다
 		Reservation reservation = reservationRepository.findByIdForUpdate(reservationId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.RESERVATION_NOT_FOUND));
+		if (reservation.isPaidWith(paymentKey)) {
+			return PaymentResponse.from(reservation); // 같은 결제가 이미 확정됨 (결제 버튼 두 번, 대사와 겹침) → 그대로 성공
+		}
 		reservation.confirmPayment(paymentKey);
 		// 지금 바로 알림을 보내지 않고 "확정됐다"고 알리기만 한다.
 		// 듣는 쪽(@TransactionalEventListener)은 이 트랜잭션이 커밋된 뒤에야 실행된다 → 롤백되면 알림도 안 간다.
 		events.publishEvent(ReservationEvent.confirmed(reservation));
 		return PaymentResponse.from(reservation);
+	}
+
+	/** PG에 승인된 결제가 없다고 확인됐을 때. 확인하는 사이 새로 결제를 시도했으면(cutoff 이후) 그대로 둔다. */
+	@Transactional
+	public void clearPaymentRequest(Long reservationId, LocalDateTime cutoff) {
+		reservationRepository.findByIdForUpdate(reservationId)
+			.filter(r -> r.getPaymentRequestedAt() != null && r.getPaymentRequestedAt().isBefore(cutoff))
+			.ifPresent(Reservation::clearPaymentRequest);
 	}
 
 	/** 취소 전에 환불할 결제가 있는지 확인한다. 결제 전이면 null */

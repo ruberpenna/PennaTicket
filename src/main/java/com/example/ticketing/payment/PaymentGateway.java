@@ -1,11 +1,15 @@
 package com.example.ticketing.payment;
 
+import java.util.Optional;
+
 import com.example.ticketing.payment.PaymentClient.ApproveRequest;
 import com.example.ticketing.payment.PaymentClient.ApproveResponse;
+import com.example.ticketing.payment.PaymentClient.PaymentStatusResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 
@@ -43,6 +47,16 @@ public class PaymentGateway {
 	public void cancel(String paymentKey) {
 		log.info("PG 결제 취소 paymentKey={}", paymentKey);
 		paymentClient.cancel(paymentKey);
+	}
+
+	/** PG에 남아 있는 결제 결과. 결제된 적이 없으면 비어 있다. */
+	public Optional<PaymentStatusResponse> find(String orderId) {
+		try {
+			return Optional.of(paymentClient.findByOrderId(orderId));
+		}
+		catch (HttpClientErrorException.NotFound e) {
+			return Optional.empty();
+		}
 	}
 
 }

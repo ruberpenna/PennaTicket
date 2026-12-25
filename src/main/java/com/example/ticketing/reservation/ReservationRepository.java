@@ -35,11 +35,15 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
 	@Query("select r from Reservation r where r.id = :id")
 	Optional<Reservation> findByIdForUpdate(Long id);
 
-	/** 결제 시간이 지난 예매의 id (부분 인덱스 idx_reservation_pending을 탄다) */
+	/**
+	 * 결제 시간이 지난 예매의 id (부분 인덱스 idx_reservation_pending을 탄다).
+	 * 결제 결과를 모르는 예매는 뺀다: PG에서 승인됐을 수 있으니 대사가 끝난 뒤에 판단한다.
+	 */
 	@Query("""
 			select r.id from Reservation r
 			 where r.status = com.example.ticketing.reservation.ReservationStatus.PENDING
 			   and r.reservedAt < :cutoff
+			   and r.paymentRequestedAt is null
 			 order by r.reservedAt
 			""")
 	List<Long> findOverdueIds(LocalDateTime cutoff, Limit limit);
@@ -53,9 +57,18 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
 			 where id = :id
 			   and status = 'PENDING'
 			   and reserved_at < :cutoff
+			   and payment_requested_at is null
 			   for update skip locked
 			""", nativeQuery = true)
 	Optional<Reservation> lockOverdue(Long id, LocalDateTime cutoff);
+
+	/** 결제를 요청한 지 한참 됐는데 결과를 모르는 예매 (취소된 예매도 포함: 돈이 빠져나갔으면 환불해야 한다) */
+	@Query("""
+			select r.id from Reservation r
+			 where r.paymentRequestedAt < :cutoff
+			 order by r.paymentRequestedAt
+			""")
+	List<Long> findUnresolvedPaymentIds(LocalDateTime cutoff, Limit limit);
 
 	/**
 	 * JPQL + join fetch: 예매, 좌석, 공연을 조인 한 번으로 가져온다(N+1 해결).

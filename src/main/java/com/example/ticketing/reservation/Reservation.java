@@ -42,6 +42,9 @@ public class Reservation {
 
 	private LocalDateTime paidAt;
 
+	/** PG에 승인을 요청한 시각. 값이 남아 있으면 결제 결과를 아직 모른다는 뜻 (PaymentReconciler가 확인한다). */
+	private LocalDateTime paymentRequestedAt;
+
 	protected Reservation() {
 	}
 
@@ -63,7 +66,27 @@ public class Reservation {
 
 	/** PG에 보낼 주문 번호. 같은 예매는 항상 같은 값이라 결제 재시도 시 중복 결제 방지 키로도 쓴다. */
 	public String orderId() {
-		return "R-" + id;
+		return orderIdOf(id);
+	}
+
+	static String orderIdOf(Long reservationId) {
+		return "R-" + reservationId;
+	}
+
+	/** PG를 부르기 직전에 남긴다. 그 뒤 타임아웃이 나거나 앱이 죽어도 "확인할 결제가 있다"는 사실은 DB에 남는다. */
+	public void requestPayment() {
+		if (!isPending()) {
+			throw new BusinessException(ErrorCode.RESERVATION_NOT_PAYABLE);
+		}
+		this.paymentRequestedAt = LocalDateTime.now();
+	}
+
+	public void clearPaymentRequest() {
+		this.paymentRequestedAt = null;
+	}
+
+	public boolean isPaidWith(String paymentKey) {
+		return status == ReservationStatus.CONFIRMED && paymentKey.equals(this.paymentKey);
 	}
 
 	public void confirmPayment(String paymentKey) {
@@ -73,6 +96,7 @@ public class Reservation {
 		this.status = ReservationStatus.CONFIRMED;
 		this.paymentKey = paymentKey;
 		this.paidAt = LocalDateTime.now();
+		clearPaymentRequest();
 	}
 
 	public void cancel() {
@@ -105,6 +129,10 @@ public class Reservation {
 
 	public String getPaymentKey() {
 		return paymentKey;
+	}
+
+	public LocalDateTime getPaymentRequestedAt() {
+		return paymentRequestedAt;
 	}
 
 	public LocalDateTime getPaidAt() {

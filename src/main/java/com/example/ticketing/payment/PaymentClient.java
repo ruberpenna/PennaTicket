@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.service.annotation.GetExchange;
 import org.springframework.web.service.annotation.HttpExchange;
 import org.springframework.web.service.annotation.PostExchange;
 
@@ -26,6 +27,10 @@ public interface PaymentClient {
 	@PostExchange("/{paymentKey}/cancel")
 	CancelResponse cancel(@PathVariable String paymentKey);
 
+	/** 주문 번호로 결제 결과 조회. 결제된 적이 없으면 404 */
+	@GetExchange("/orders/{orderId}")
+	PaymentStatusResponse findByOrderId(@PathVariable String orderId);
+
 	record ApproveRequest(String orderId, long amount, String paymentToken) {
 	}
 
@@ -33,6 +38,14 @@ public interface PaymentClient {
 	}
 
 	record CancelResponse(String paymentKey, String status) {
+	}
+
+	record PaymentStatusResponse(String paymentKey, String orderId, long amount, String status) {
+
+		public boolean isApproved() {
+			return "APPROVED".equals(status);
+		}
+
 	}
 
 	/** PG가 4xx/5xx 때 주는 에러 본문 */

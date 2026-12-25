@@ -110,7 +110,7 @@ class ReservationExpiryTest {
 			assertThat(seatStatus(id)).isEqualTo(SeatStatus.RESERVED);
 		}
 		finally {
-			reservationService.cancel(id, memberId);
+			reservationService.cancel(id, memberId, null);
 		}
 	}
 

@@ -1,5 +1,7 @@
 package com.example.ticketing.reservation;
 
+import java.util.Optional;
+
 import com.example.ticketing.common.BusinessException;
 import com.example.ticketing.common.ErrorCode;
 import com.example.ticketing.common.TicketingMetrics;
@@ -49,29 +51,49 @@ public class ReservationPaymentService {
 			throw failure;
 		}
 
+		return confirmOrRefund(reservationId, approved.paymentKey())
+			.orElseThrow(() -> new BusinessException(ErrorCode.RESERVATION_NOT_PAYABLE));
+	}
+
+	/**
+	 * PG에서 승인된 결제를 예매에 반영한다. 결제하는 사이 예매가 취소됐으면 돈은 빠져나갔는데 예매는 없는 상태라
+	 * 결제를 되돌린다(보상 처리). 환불까지 실패해도 "결과 모름" 표시가 남아 있어 PaymentReconciler가 다시 시도한다.
+	 *
+	 * @return 확정된 예매. 환불했으면 비어 있다.
+	 */
+	Optional<PaymentResponse> confirmOrRefund(Long reservationId, String paymentKey) {
 		try {
-			return reservationService.confirmPayment(reservationId, approved.paymentKey());
+			return Optional.of(reservationService.confirmPayment(reservationId, paymentKey));
 		}
 		catch (BusinessException e) {
-			// 결제하는 사이 예매가 취소된 경우: 돈은 빠져나갔는데 예매는 없다 → 결제를 되돌린다(보상 처리)
 			log.warn("결제 승인 후 예매 확정 실패 → PG 결제 취소 reservationId={}", reservationId);
-			paymentGateway.cancel(approved.paymentKey());
-			throw e;
+			paymentGateway.cancel(paymentKey);
+			return Optional.empty();
 		}
 	}
 
 	/** 결제된 예매면 PG 환불이 성공한 뒤에만 DB를 취소 상태로 바꾼다. */
 	public void cancel(Long reservationId, Long memberId) {
-		String paymentKey = reservationService.findPaymentKeyToRefund(reservationId, memberId);
-		if (paymentKey != null) {
-			try {
-				paymentGateway.cancel(paymentKey);
+		boolean cancelled;
+		do {
+			String paymentKey = reservationService.findPaymentKeyToRefund(reservationId, memberId);
+			if (paymentKey != null) {
+				refund(paymentKey);
 			}
-			catch (RuntimeException e) {
-				throw toBusinessException(e);
-			}
+			// false = 위에서 확인한 뒤 결제가 확정됐다 → 다시 확인해서 환불부터 한다.
+			// 결제 키는 한 번 정해지면 바뀌지 않으므로 많아야 두 번 돈다.
+			cancelled = reservationService.cancel(reservationId, memberId, paymentKey);
 		}
-		reservationService.cancel(reservationId, memberId);
+		while (!cancelled);
+	}
+
+	private void refund(String paymentKey) {
+		try {
+			paymentGateway.cancel(paymentKey);
+		}
+		catch (RuntimeException e) {
+			throw toBusinessException(e);
+		}
 	}
 
 	/** 4xx = PG가 거절(재시도해도 같음), 그 외(타임아웃, 5xx, 연결 실패) = 통신 장애 */

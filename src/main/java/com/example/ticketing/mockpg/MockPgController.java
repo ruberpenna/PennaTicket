@@ -3,6 +3,7 @@ package com.example.ticketing.mockpg;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -13,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,6 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <li>tok_declined : 카드 거절 (400) → 재시도하지 않아야 함</li>
  * <li>tok_flaky : 같은 주문의 첫 요청만 503, 두 번째부터 승인 → 재시도로 성공해야 함</li>
  * <li>tok_timeout : 응답을 늦게 줌 → 클라이언트 read-timeout → 재시도 후 실패</li>
+ * <li>tok_lost_response : 승인은 됐는데 응답이 늦음 → 클라이언트는 결과를 모름 → 대사로 맞춰야 함</li>
  * </ul>
  */
 @Hidden // Swagger 문서에서 숨김 (우리 서비스 API가 아님)
@@ -48,11 +51,16 @@ public class MockPgController {
 	public record CancelResponse(String paymentKey, String status) {
 	}
 
+	public record StatusResponse(String paymentKey, String orderId, long amount, String status) {
+	}
+
 	public record ErrorResponse(String code, String message) {
 	}
 
 	/** 멱등성 키(= 주문 번호)별 승인 결과. 같은 키로 다시 오면 새로 결제하지 않고 같은 결과를 돌려준다. */
 	private final Map<String, ApproveResponse> approved = new ConcurrentHashMap<>();
+
+	private final Set<String> cancelledKeys = ConcurrentHashMap.newKeySet();
 
 	private final Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
 
@@ -68,6 +76,12 @@ public class MockPgController {
 		int attempt = attempts.computeIfAbsent(idempotencyKey, k -> new AtomicInteger()).incrementAndGet();
 		log.info("[MOCK-PG] 승인 요청 key={} token={} amount={} (시도 {}번째)", idempotencyKey, request.paymentToken(),
 				request.amount(), attempt);
+
+		if ("tok_lost_response".equals(request.paymentToken())) {
+			ApproveResponse response = approved.computeIfAbsent(idempotencyKey, k -> newApproval(request));
+			Thread.sleep(slowResponseDelay);
+			return ResponseEntity.ok(response);
+		}
 
 		ApproveResponse already = approved.get(idempotencyKey);
 		if (already != null) {
@@ -100,7 +114,20 @@ public class MockPgController {
 			return ResponseEntity.status(HttpStatus.NOT_FOUND)
 				.body(new ErrorResponse("NOT_FOUND", "결제 내역이 없습니다."));
 		}
+		cancelledKeys.add(paymentKey);
 		return ResponseEntity.ok(new CancelResponse(paymentKey, "CANCELLED"));
+	}
+
+	@GetMapping("/orders/{orderId}")
+	ResponseEntity<?> findByOrderId(@PathVariable String orderId) {
+		ApproveResponse payment = approved.get(orderId); // 멱등성 키 = 주문 번호
+		if (payment == null) {
+			return ResponseEntity.status(HttpStatus.NOT_FOUND)
+				.body(new ErrorResponse("NOT_FOUND", "결제 내역이 없습니다."));
+		}
+		String status = cancelledKeys.contains(payment.paymentKey()) ? "CANCELLED" : "APPROVED";
+		return ResponseEntity
+			.ok(new StatusResponse(payment.paymentKey(), payment.orderId(), payment.amount(), status));
 	}
 
 	/** 테스트에서 "몇 번 호출됐나(재시도 횟수)"를 확인하는 용도 */
@@ -110,10 +137,14 @@ public class MockPgController {
 	}
 
 	private ApproveResponse approveNow(String idempotencyKey, ApproveRequest request) {
-		ApproveResponse response = new ApproveResponse("pay_" + UUID.randomUUID(), request.orderId(),
-				request.amount(), LocalDateTime.now());
+		ApproveResponse response = newApproval(request);
 		approved.put(idempotencyKey, response);
 		return response;
+	}
+
+	private static ApproveResponse newApproval(ApproveRequest request) {
+		return new ApproveResponse("pay_" + UUID.randomUUID(), request.orderId(), request.amount(),
+				LocalDateTime.now());
 	}
 
 }
