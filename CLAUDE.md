@@ -49,7 +49,7 @@ Redis 8 · Kafka 4.3 · Micrometer/Prometheus/Grafana · Gradle 9 (Kotlin DSL). 
 - 실제 주소는 **`config/application.properties`** (git 제외)에 있다. 저장소(공개)에는 IP를 넣지 않는다.
 - DB 서버: PostgreSQL. 운영 DB `ticketing`, 테스트 DB `ticketing_test`. 비밀번호는 `%APPDATA%\postgresql\pgpass.conf`.
 - Redis 서버: 별도 Windows 서버의 Docker(컨테이너 `ticketing-redis`)에서 실행 (2026-12에 모니터링 서버에서 옮김). 재부팅 후 자동으로 켜지는지는 확인하지 않았다.
-- 모니터링 서버: Kafka(Docker), Prometheus/Alertmanager/Grafana(`monitoring/` docker compose, 서버의 `~/PennaTicket`에 clone). **매일 새벽 재부팅**되며 자동으로 다시 켜진다.
+- 모니터링 서버: Kafka(Docker), Prometheus/Alertmanager/Grafana(`monitoring/` docker compose, 폴더 위치는 `docker inspect prometheus`의 `working_dir`). **매일 새벽 재부팅**되며 자동으로 다시 켜진다.
   이 서버는 성능이 낮고 상시 운영용이 아니라서 **앱을 올리지 않는다** (사용자 결정).
 - 비밀값 파일은 열어 보거나 출력하지 않는다: `config/application.yml`(예전 Redis 비밀번호), `config/application.properties`의 `spring.data.redis.password`(현재 Redis 비밀번호, yml보다 우선)와 `ticketing.jwt.secret`, pgpass.conf.
 
