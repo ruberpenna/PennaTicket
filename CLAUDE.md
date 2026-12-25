@@ -19,6 +19,7 @@
 | 8 | 10분 안에 결제하지 않은 예매 자동 취소 (`@Scheduled`, SKIP LOCKED, 확정/취소와 겹칠 때 행 잠금) | `ReservationExpirer`, `ReservationExpiryScheduler` |
 | 9 | 결제 결과 대사: 결과를 모르는 결제를 PG에 조회해 확정/환불. 취소·이중 결제가 겹칠 때 환불 누락/오환불 수정 | `PaymentReconciler`, `ReservationPaymentService` |
 | 10 | 리프레시 토큰(회전, 재사용 감지) + 로그아웃. 액세스 토큰 30분, 리프레시 토큰 14일. 로그인이 Redis에 의존 | `LoginSessionStore`, `RevokedSessionValidator` |
+| 11 | Alertmanager로 경보를 Gmail로 받기. 주소와 앱 비밀번호는 서버의 git 제외 파일(`setup.sh`가 생성) | `monitoring/alertmanager/` |
 | 정리 | 서버 주소를 `config/`로 분리(공개 대비), `TestDatabaseGuard`, `run.bat`, JWT 키 고정 | `config-example/` |
 
 Flyway 마이그레이션은 V1~V9까지 운영/테스트 DB 모두 적용됨. 운영 DB에는 샘플 공연 1개(레미제라블, 30석)만 있고 회원·예매는 비어 있다.
@@ -30,8 +31,7 @@ Flyway 마이그레이션은 V1~V9까지 운영/테스트 DB 모두 적용됨. �
 
 ## 남은 작업
 우선순위 순. 사용자가 고르면 진행한다.
-1. **Alertmanager**: Prometheus 경보를 메일/슬랙으로 받기 (`monitoring/docker-compose.yml`에 추가).
-2. **네이티브 이미지 (보너스)**: GraalVM 네이티브 이미지 빌드. 기동 시간·메모리 비교.
+1. **네이티브 이미지 (보너스)**: GraalVM 네이티브 이미지 빌드. 기동 시간·메모리 비교.
 
 알려진 한계 (지금은 그대로 둠)
 - 첫 커밋(9b2d77e) 기록에는 사설 IP가 남아 있다. 사설망 주소라 지우지 않기로 했다.
@@ -49,7 +49,7 @@ Redis 8 · Kafka 4.3 · Micrometer/Prometheus/Grafana · Gradle 9 (Kotlin DSL). 
 - 실제 주소는 **`config/application.properties`** (git 제외)에 있다. 저장소(공개)에는 IP를 넣지 않는다.
 - DB 서버: PostgreSQL. 운영 DB `ticketing`, 테스트 DB `ticketing_test`. 비밀번호는 `%APPDATA%\postgresql\pgpass.conf`.
 - Redis 서버: 별도 Windows 서버의 Docker(컨테이너 `ticketing-redis`)에서 실행 (2026-12에 모니터링 서버에서 옮김). 재부팅 후 자동으로 켜지는지는 확인하지 않았다.
-- 모니터링 서버: Kafka(Docker), Prometheus/Grafana(`monitoring/` docker compose). **매일 새벽 재부팅**되며 자동으로 다시 켜진다.
+- 모니터링 서버: Kafka(Docker), Prometheus/Alertmanager/Grafana(`monitoring/` docker compose, 서버의 `~/PennaTicket`에 clone). **매일 새벽 재부팅**되며 자동으로 다시 켜진다.
   이 서버는 성능이 낮고 상시 운영용이 아니라서 **앱을 올리지 않는다** (사용자 결정).
 - 비밀값 파일은 열어 보거나 출력하지 않는다: `config/application.yml`(예전 Redis 비밀번호), `config/application.properties`의 `spring.data.redis.password`(현재 Redis 비밀번호, yml보다 우선)와 `ticketing.jwt.secret`, pgpass.conf.
 

@@ -38,3 +38,7 @@ out/
 
 ### 로컬 비밀 설정 (Spring Boot가 ./config/application.yml을 자동으로 읽음) ###
 /config/
+
+### 경보 메일 주소와 앱 비밀번호 (monitoring/alertmanager/setup.sh가 만든다) ###
+/monitoring/alertmanager/alertmanager.yml
+/monitoring/alertmanager/gmail_app_password

@@ -2,6 +2,12 @@ global:
   scrape_interval: 15s       # 15초마다 앱의 /actuator/prometheus 를 긁어 간다
   evaluation_interval: 15s   # 15초마다 경보 규칙(alerts.yml)을 검사한다
 
+# 울린 경보를 넘겨줄 곳. 메일로 묶어서 보내는 일은 Alertmanager가 한다.
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 rule_files:
   - /etc/prometheus/alerts.yml
 

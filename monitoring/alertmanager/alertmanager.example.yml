@@ -1,0 +1,27 @@
+# 경보를 메일로 보내는 설정의 틀. setup.sh가 메일 주소를 채워서 alertmanager.yml(git 제외)을 만든다.
+global:
+  smtp_smarthost: smtp.gmail.com:587      # STARTTLS로 암호화해서 보낸다
+  smtp_from: "ALERT_EMAIL"
+  smtp_auth_username: "ALERT_EMAIL"
+  # 구글 계정 비밀번호가 아니라 "앱 비밀번호". 설정 파일에 적지 않고 따로 둔 파일에서 읽는다 (git 제외)
+  smtp_auth_password_file: /etc/alertmanager/gmail_app_password
+
+route:
+  receiver: email
+  group_by: [alertname]     # 같은 종류의 경보는 메일 한 통으로 묶는다
+  group_wait: 30s           # 첫 경보 뒤 30초 동안 같이 울린 것을 모아서 보낸다
+  group_interval: 5m        # 묶음에 변화(추가/해제)가 있으면 최소 5분 간격으로 알린다
+  repeat_interval: 4h       # 계속 울리고 있으면 4시간마다 다시 알린다
+
+receivers:
+  - name: email
+    email_configs:
+      - to: "ALERT_EMAIL"
+        send_resolved: true # 해결됐을 때도 메일을 보낸다
+        headers:
+          Subject: '[PennaTicket] {{ if eq .Status "firing" }}경보{{ else }}해제{{ end }}: {{ .CommonLabels.alertname }}'
+        html: |
+          {{ range .Alerts }}
+          <p><b>{{ if eq .Status "firing" }}🔥 발생{{ else }}✅ 해제{{ end }}</b>
+          [{{ .Labels.severity }}] {{ .Labels.alertname }}<br>{{ .Annotations.summary }}</p>
+          {{ end }}

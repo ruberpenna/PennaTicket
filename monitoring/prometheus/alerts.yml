@@ -1,5 +1,5 @@
 # 경보 규칙. Prometheus 화면의 Alerts 탭에서 상태(Inactive → Pending → Firing)를 볼 수 있다.
-# 실제로 메일/슬랙으로 보내려면 Alertmanager를 추가로 붙인다.
+# Firing이 되면 Alertmanager가 메일로 보낸다 (alertmanager/alertmanager.example.yml).
 groups:
   - name: ticketing
     rules:

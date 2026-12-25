@@ -1,7 +1,8 @@
-# 모니터링 서버 (Prometheus + Grafana). 앱과 다른 서버에서 띄운다.
+# 모니터링 서버 (Prometheus + Alertmanager + Grafana). 앱과 다른 서버에서 띄운다.
 #   1) prometheus/prometheus.yml 의 APP_HOST를 앱 서버 주소로 바꾼다
-#   2) docker compose up -d
-#   3) Grafana http://이서버:3000 (처음 로그인 admin / GRAFANA_ADMIN_PASSWORD, 기본 admin)
+#   2) bash alertmanager/setup.sh 로 경보 메일을 설정한다
+#   3) docker compose up -d
+#   4) Grafana http://이서버:3000 (처음 로그인 admin / GRAFANA_ADMIN_PASSWORD, 기본 admin)
 services:
   prometheus:
     image: prom/prometheus:v3.14.0
@@ -16,6 +17,20 @@ services:
     volumes:
       - ./prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    container_name: alertmanager
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=              # 한 대만 쓰므로 서버끼리 묶는 기능은 끈다
+    ports:
+      - "127.0.0.1:9093:9093"                  # 로그인이 없는 화면이라 서버 안에서만 연다
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager        # 보낸 기록과 무음 설정 (정상 종료할 때 저장된다)
 
   grafana:
     image: grafana/grafana:13.1.8
@@ -36,4 +51,5 @@ services:
 
 volumes:
   prometheus-data:
+  alertmanager-data:
   grafana-data:

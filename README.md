@@ -210,9 +210,10 @@ ReservationEventConsumer (@KafkaListener, 파티션 3개 / 소비자 3개)
 `apache/kafka:4.3.1` 단일 노드 KRaft 모드 (ZooKeeper 없음). 토픽은 앱이 뜰 때 `KafkaConfig`가 만든다.
 테스트는 `reservation-events-test` 토픽과 별도 소비자 그룹을 쓰고, 자동 릴레이를 끈 채 `publishPending()`을 직접 부른다.
 
-## 모니터링 (Prometheus + Grafana)
+## 모니터링 (Prometheus + Alertmanager + Grafana)
 ```
 앱 /actuator/prometheus  ◀── 15초마다 수집 ── Prometheus (경보 규칙) ◀── 조회 ── Grafana (대시보드)
+                                                    └── 울린 경보 ──▶ Alertmanager ──▶ Gmail
                                                [monitoring/docker-compose.yml, 별도 서버]
 ```
 **지표**
@@ -232,14 +233,24 @@ ReservationEventConsumer (@KafkaListener, 파티션 3개 / 소비자 3개)
 **경보 규칙** ([alerts.yml](monitoring/prometheus/alerts.yml)): Outbox 적체 2분, PG 장애, 5xx 5% 초과, DB 커넥션 대기.
 앱 다운 경보는 앱을 필요할 때만 띄우는 운영 방식이라 주석 처리해 두었다 (상시 운영 시 다시 켠다).
 
+**경보 메일** ([alertmanager.example.yml](monitoring/alertmanager/alertmanager.example.yml)): 규칙 검사는 Prometheus가, 묶기/반복/발송은 Alertmanager가 맡는다.
+- 같은 종류는 한 통으로 묶고, 계속 울리면 4시간마다 다시, 해결되면 해제 메일을 보낸다.
+- 받을 주소와 Gmail **앱 비밀번호**(구글 계정 > 2단계 인증 > 앱 비밀번호)는 `setup.sh`가 git 제외 파일에 저장한다.
+- 화면(9093)은 로그인이 없어서 서버 안에서만 열린다.
+
 **띄우기** (모니터링 서버에서)
 ```bash
 cd monitoring
 sed -i 's/APP_HOST/앱서버주소/' prometheus/prometheus.yml
+bash alertmanager/setup.sh
 GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
 ```
 - Prometheus `http://모니터링서버:9090` → Status > Targets에서 `ticketing`이 UP인지 확인
 - Grafana `http://모니터링서버:3000` → Dashboards > Ticketing > **PennaTicket 개요**
+- 경보 메일 시험 (5분 뒤 해제 메일도 온다):
+  ```bash
+  sudo docker exec alertmanager amtool --alertmanager.url=http://localhost:9093 alert add TestAlert severity=warning --annotation=summary="경보 메일 시험"
+  ```
 - 앱 서버 방화벽에서 8090 포트를 모니터링 서버에 열어야 한다.
 
 ## 좌석 동시 예매 제어 5가지 비교
