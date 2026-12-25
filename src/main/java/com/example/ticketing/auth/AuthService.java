@@ -64,13 +64,17 @@ public class AuthService {
 		return tokens(member, sessions.create(member.getId()));
 	}
 
-	/** Redis를 기다리는 동안 DB 커넥션을 잡지 않도록 트랜잭션 없이 실행한다. 회원은 다시 읽으므로 바뀐 권한이 반영된다. */
+	/**
+	 * 실패할 수 있는 일(회원 조회)을 먼저 하고 토큰은 마지막에 바꾼다. 거꾸로 하면 DB가 잠깐 실패했을 때 새 토큰은 못 받고
+	 * 예전 토큰은 이미 쓴 것이 되어, 다시 시도한 사용자가 도난으로 몰려 로그아웃된다.
+	 *
+	 * Redis를 기다리는 동안 DB 커넥션을 잡지 않도록 트랜잭션 없이 실행한다. 회원은 다시 읽으므로 바뀐 권한이 반영된다.
+	 */
 	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	public TokenResponse refresh(String refreshToken) {
-		IssuedSession session = sessions.rotate(refreshToken);
-		Member member = memberRepository.findById(session.memberId())
+		Member member = memberRepository.findById(sessions.findMemberId(refreshToken))
 			.orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REFRESH_TOKEN));
-		return tokens(member, session);
+		return tokens(member, sessions.rotate(refreshToken));
 	}
 
 	@Transactional(propagation = Propagation.NOT_SUPPORTED)

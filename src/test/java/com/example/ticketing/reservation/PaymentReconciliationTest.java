@@ -5,15 +5,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import com.example.ticketing.TestMembers;
 import com.example.ticketing.common.BusinessException;
@@ -30,15 +36,19 @@ import com.example.ticketing.performance.SeatGrade;
 import com.example.ticketing.performance.SeatRepository;
 import com.example.ticketing.performance.SeatStatus;
 import com.example.ticketing.reservation.ReservationResult.Reserved;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.client.HttpServerErrorException;
 
 /**
  * 결제 결과를 모르는 상황(타임아웃)과 결제/취소가 겹치는 상황에서 우리 DB와 PG가 어긋나지 않는지 확인한다.
@@ -109,6 +119,12 @@ class PaymentReconciliationTest {
 		id = reserve("1");
 	}
 
+	/** 계속 실패하는 주문이 남으면 다른 테스트의 대사에도 걸린다. */
+	@AfterEach
+	void 결과를_모르는_결제를_남기지_않는다() {
+		jdbc.update("update reservation set payment_requested_at = null where member_id = ?", memberId);
+	}
+
 	@Test
 	void 승인됐는데_응답을_못_받은_결제는_대사로_확정된다() {
 		payAndLoseResponse();
@@ -173,6 +189,42 @@ class PaymentReconciliationTest {
 
 		assertThat(status(id)).isEqualTo(ReservationStatus.PENDING);
 		assertThat(requestedAt(id)).isNotNull();
+	}
+
+	@Test
+	void 한_주문의_PG_조회가_계속_실패해도_뒤의_결제는_확정된다() {
+		Long broken = unresolved("B1", 0);
+		payAndLoseResponse();
+		requestedLongAgo(id, 1);
+
+		reconcilerWith(new BrokenOrdersGateway(broken)).reconcileRequestedBefore(CUTOFF);
+
+		assertThat(status(id)).isEqualTo(ReservationStatus.CONFIRMED);
+		assertThat(requestedAt(broken)).as("실패한 건은 다음 주기에 다시 확인한다").isNotNull();
+	}
+
+	@Test
+	void 맨_앞의_여러_주문이_계속_실패해도_다음_주기에는_뒤의_결제가_확정된다() {
+		BrokenOrdersGateway gateway = new BrokenOrdersGateway(unresolved("B1", 0), unresolved("B2", 1),
+				unresolved("B3", 2));
+		payAndLoseResponse();
+		requestedLongAgo(id, 3);
+		PaymentReconciler sameReconciler = reconcilerWith(gateway);
+
+		sameReconciler.reconcileRequestedBefore(CUTOFF); // 앞의 3건이 연달아 실패해서 중단
+		sameReconciler.reconcileRequestedBefore(CUTOFF); // 멈춘 다음 주문부터 이어서
+
+		assertThat(status(id)).isEqualTo(ReservationStatus.CONFIRMED);
+	}
+
+	@Test
+	void PG가_죽어_있으면_세_건만_확인하고_멈춘다() {
+		BrokenOrdersGateway deadPg = new BrokenOrdersGateway(unresolved("B1", 0), unresolved("B2", 1),
+				unresolved("B3", 2), unresolved("B4", 3), unresolved("B5", 4));
+
+		reconcilerWith(deadPg).reconcileRequestedBefore(CUTOFF);
+
+		assertThat(deadPg.asked).as("나머지도 타임아웃만 기다리게 되므로").hasSize(3);
 	}
 
 	@Test
@@ -241,6 +293,47 @@ class PaymentReconciliationTest {
 		}
 	}
 
+	/** 정해진 주문만 조회할 때마다 500이 나는 PG. 나머지는 모의 PG에 그대로 묻는다. */
+	private class BrokenOrdersGateway extends PaymentGateway {
+
+		private final Set<String> broken;
+
+		private final List<String> asked = new ArrayList<>();
+
+		BrokenOrdersGateway(Long... reservationIds) {
+			super(null);
+			this.broken = Stream.of(reservationIds).map(Reservation::orderIdOf).collect(Collectors.toSet());
+		}
+
+		@Override
+		public Optional<PaymentStatusResponse> find(String orderId) {
+			asked.add(orderId);
+			if (broken.contains(orderId)) {
+				throw HttpServerErrorException.create(HttpStatus.INTERNAL_SERVER_ERROR, "조회 오류", HttpHeaders.EMPTY,
+						new byte[0], null);
+			}
+			return paymentGateway.find(orderId);
+		}
+
+	}
+
+	private PaymentReconciler reconcilerWith(PaymentGateway gateway) {
+		return new PaymentReconciler(reservationRepository, reservationService, paymentService, gateway,
+				Duration.ofSeconds(30));
+	}
+
+	/** 결제 결과를 모르는 예매. order가 작을수록 오래돼서 먼저 확인한다. */
+	private Long unresolved(String seatNumber, int order) {
+		Long reservationId = reserve(seatNumber);
+		requestedLongAgo(reservationId, order);
+		return reservationId;
+	}
+
+	private void requestedLongAgo(Long reservationId, int order) {
+		jdbc.update("update reservation set payment_requested_at = ? where id = ?", LONG_AGO.plusSeconds(order),
+				reservationId);
+	}
+
 	/** 두 작업을 동시에 시작한다. 업무 예외(이미 취소됨, 결제 불가)는 정상적인 결과라 무시하고, 나머지 예외는 테스트를 실패시킨다. */
 	private static void race(Callable<?> first, Callable<?> second) throws Exception {
 		CyclicBarrier start = new CyclicBarrier(2);
@@ -270,7 +363,7 @@ class PaymentReconciliationTest {
 
 	/** 요청한 지 오래된 것처럼 만들고 대사를 돌린다 */
 	private void reconcileNow() {
-		jdbc.update("update reservation set payment_requested_at = ? where id = ?", LONG_AGO, id);
+		requestedLongAgo(id, 0);
 		reconciler.reconcileRequestedBefore(CUTOFF);
 	}
 

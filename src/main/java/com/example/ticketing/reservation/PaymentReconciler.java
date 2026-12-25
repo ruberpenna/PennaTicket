@@ -2,6 +2,8 @@ package com.example.ticketing.reservation;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -33,11 +35,20 @@ public class PaymentReconciler {
 
 	private static final int BATCH_SIZE = 100;
 
+	/** 이만큼 연달아 실패하면 PG가 죽은 것으로 보고 이번 주기를 멈춘다. 계속해 봐야 나머지도 타임아웃만 기다린다. */
+	private static final int MAX_FAILURES_IN_A_ROW = 3;
+
 	private final ReservationRepository reservationRepository;
 	private final ReservationService reservationService;
 	private final ReservationPaymentService reservationPaymentService;
 	private final PaymentGateway paymentGateway;
 	private final Duration grace;
+
+	/**
+	 * PG 통신 실패로 멈춘 예매. 다음 주기는 그다음 것부터 시작한다.
+	 * 늘 가장 오래된 것부터 하면, 계속 실패하는 몇 건이 뒤의 결제를 영영 가로막는다.
+	 */
+	private volatile Long stoppedAt;
 
 	/** @param grace 지금 진행 중인 결제를 건드리지 않도록 기다리는 시간. PG 호출이 재시도까지 끝나는 시간보다 길어야 한다. */
 	public PaymentReconciler(ReservationRepository reservationRepository, ReservationService reservationService,
@@ -55,15 +66,25 @@ public class PaymentReconciler {
 	}
 
 	void reconcileRequestedBefore(LocalDateTime cutoff) {
-		List<Long> ids = reservationRepository.findUnresolvedPaymentIds(cutoff, Limit.of(BATCH_SIZE));
+		List<Long> ids = new ArrayList<>(
+				reservationRepository.findUnresolvedPaymentIds(cutoff, Limit.of(BATCH_SIZE)));
+		Collections.rotate(ids, -(ids.indexOf(stoppedAt) + 1)); // 멈춘 다음 것을 맨 앞으로. 멈춘 적이 없으면 그대로
+		stoppedAt = null;
+
+		int failuresInARow = 0;
 		for (Long id : ids) {
 			try {
 				reconcile(id, cutoff);
+				failuresInARow = 0;
 			}
 			catch (ResourceAccessException | HttpServerErrorException e) {
-				// PG가 죽어 있으면 나머지도 타임아웃만 기다리게 된다. 표시는 DB에 남아 있으니 다음 주기에 다시 한다.
-				log.warn("결제 대사 중단: PG 통신 실패 → 다음 주기에 재시도 ({})", e.getMessage());
-				return;
+				// 결과를 모른다는 표시는 DB에 그대로 남아 있어서 다음 주기에 다시 확인한다
+				log.warn("결제 대사 실패: PG 통신 실패 reservationId={} → 다음 주기에 재시도 ({})", id, e.getMessage());
+				if (++failuresInARow == MAX_FAILURES_IN_A_ROW) {
+					log.warn("PG 통신이 {}번 연달아 실패해서 이번 결제 대사는 중단", failuresInARow);
+					stoppedAt = id;
+					return;
+				}
 			}
 			catch (RuntimeException e) {
 				log.error("결제 대사 실패 reservationId={} → 다음 주기에 재시도", id, e);

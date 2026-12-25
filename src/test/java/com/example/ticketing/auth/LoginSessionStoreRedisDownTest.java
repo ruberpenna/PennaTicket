@@ -48,8 +48,9 @@ class LoginSessionStoreRedisDownTest {
 	@Test
 	void 로그인과_재발급은_503으로_알려_준다() {
 		assertUnavailable(() -> sessions.create(1L));
-		assertUnavailable(() -> sessions.rotate("sid.secret"));
-		assertUnavailable(() -> sessions.logout("sid.secret"));
+		assertUnavailable(() -> sessions.findMemberId("key.secret"));
+		assertUnavailable(() -> sessions.rotate("key.secret"));
+		assertUnavailable(() -> sessions.logout("key.secret"));
 	}
 
 	private static void assertUnavailable(Runnable action) {

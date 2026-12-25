@@ -1,7 +1,12 @@
 package com.example.ticketing.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -10,7 +15,10 @@ import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
 import com.example.ticketing.TestMembers;
+import com.example.ticketing.auth.AuthDtos.LoginRequest;
+import com.example.ticketing.auth.AuthDtos.TokenResponse;
 import com.example.ticketing.common.BusinessException;
+import com.example.ticketing.config.JwtProperties;
 import com.example.ticketing.member.MemberRepository;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,11 +26,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -46,6 +57,15 @@ class RefreshTokenTest {
 
 	@Autowired
 	MemberRepository memberRepository;
+
+	@Autowired
+	PasswordEncoder passwordEncoder;
+
+	@Autowired
+	JwtEncoder jwtEncoder;
+
+	@Autowired
+	JwtProperties jwtProperties;
 
 	@Autowired
 	StringRedisTemplate redis;
@@ -97,6 +117,52 @@ class RefreshTokenTest {
 	}
 
 	@Test
+	void 만료_직후_봐주는_시간에도_끊긴_로그인의_액세스_토큰은_막힌다() throws Exception {
+		JwtProperties oneSecond = new JwtProperties("", Duration.ofSeconds(1), Duration.ofMinutes(5),
+				jwtProperties.issuer());
+		AuthService shortLived = new AuthService(memberRepository, passwordEncoder, jwtEncoder, oneSecond,
+				new LoginSessionStore(redis, oneSecond));
+		LoginRequest credentials = new LoginRequest(email, PASSWORD);
+
+		TokenResponse active = shortLived.login(credentials);
+		TokenResponse loggedOut = shortLived.login(credentials);
+		shortLived.logout(loggedOut.refreshToken());
+		TokenResponse stolen = shortLived.login(credentials);
+		TokenResponse reissued = shortLived.refresh(stolen.refreshToken());
+		assertThatThrownBy(() -> shortLived.refresh(stolen.refreshToken())).as("재사용 감지")
+			.isInstanceOf(BusinessException.class);
+
+		Thread.sleep(2_000); // 세 토큰 모두 만료 시각이 지났다
+
+		assertThat(me(active.accessToken())).as("JWT 검증은 시계 오차를 감안해 만료 후 60초까지 받아 준다").hasStatusOk();
+		assertThat(me(loggedOut.accessToken())).as("로그아웃").hasStatus(HttpStatus.UNAUTHORIZED);
+		assertThat(me(reissued.accessToken())).as("재사용 감지로 끊김").hasStatus(HttpStatus.UNAUTHORIZED);
+	}
+
+	@Test
+	void 재발급_도중_DB가_실패하면_같은_토큰으로_다시_시도할_수_있다() throws Exception {
+		MemberRepository brokenDb = mock(MemberRepository.class, call -> {
+			throw new DataAccessResourceFailureException("DB 연결 끊김");
+		});
+		AuthService duringOutage = new AuthService(brokenDb, passwordEncoder, jwtEncoder, jwtProperties, sessions);
+		String token = login().refresh();
+
+		assertThatThrownBy(() -> duringOutage.refresh(token)).isInstanceOf(DataAccessResourceFailureException.class);
+
+		assertThat(refresh(token)).as("토큰을 이미 쓴 것으로 보지 않는다").hasStatusOk();
+	}
+
+	@Test
+	void 액세스_토큰에서_알아낸_세션_id로는_남의_로그인을_끊을_수_없다() throws Exception {
+		Tokens victim = login();
+
+		assertUnauthorized(refresh(sessionId(victim.access()) + ".guess"));
+
+		assertThat(me(victim.access())).hasStatusOk();
+		assertThat(refresh(victim.refresh())).hasStatusOk();
+	}
+
+	@Test
 	void 한_기기에서_로그아웃해도_다른_기기는_그대로다() throws Exception {
 		Tokens phone = login();
 		Tokens pc = login();
@@ -143,12 +209,12 @@ class RefreshTokenTest {
 
 	@Test
 	void 토큰_원문은_Redis에_없고_만료_시간이_걸려_있다() throws Exception {
-		String refresh = login().refresh();
-		String sessionId = refresh.substring(0, refresh.indexOf('.'));
-		String key = "auth:session:" + sessionId;
+		Tokens tokens = login();
+		String key = "auth:session:" + sessionId(tokens.access());
 
-		assertThat(redis.<String, String>opsForHash().entries(key).values())
-			.noneMatch(value -> refresh.contains(value) && value.length() > 20);
+		String stored = key + redis.opsForHash().entries(key);
+		assertThat(stored).contains("memberId", "tokenHash");
+		assertThat(tokens.refresh().split("\\.")).hasSize(2).noneMatch(stored::contains);
 		assertThat(redis.getExpire(key)).isBetween(1L, 300L);
 	}
 
@@ -165,6 +231,12 @@ class RefreshTokenTest {
 			.bodyJson()
 			.extractingPath("$.title")
 			.isEqualTo("INVALID_REFRESH_TOKEN");
+	}
+
+	/** JWT의 내용은 서명만 됐을 뿐 암호화된 게 아니라서 누구나 읽을 수 있다. */
+	private static String sessionId(String accessToken) {
+		String claims = new String(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]), StandardCharsets.UTF_8);
+		return JsonPath.read(claims, "$.sid");
 	}
 
 	private Tokens login() throws Exception {

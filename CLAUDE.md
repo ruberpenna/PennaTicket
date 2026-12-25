@@ -4,7 +4,7 @@
 설계와 단계별 상세 내용은 README.md에 있다. 이 파일은 진행 상황, 작업 방법, 지켜야 할 규칙을 담는다.
 
 ## 진행 상황 (2026-12 기준)
-단계마다 커밋해서 GitHub(origin/main)에 올려 두었다. 테스트 69개 전부 통과 상태.
+단계마다 커밋해서 GitHub(origin/main)에 올려 두었다. 테스트 78개 전부 통과 상태.
 
 | 단계 | 내용 | 핵심 위치 |
 |---|---|---|
@@ -20,6 +20,7 @@
 | 9 | 결제 결과 대사: 결과를 모르는 결제를 PG에 조회해 확정/환불. 취소·이중 결제가 겹칠 때 환불 누락/오환불 수정 | `PaymentReconciler`, `ReservationPaymentService` |
 | 10 | 리프레시 토큰(회전, 재사용 감지) + 로그아웃. 액세스 토큰 30분, 리프레시 토큰 14일. 로그인이 Redis에 의존 | `LoginSessionStore`, `RevokedSessionValidator` |
 | 11 | Alertmanager로 경보를 Gmail로 받기. 주소와 앱 비밀번호는 서버의 git 제외 파일(`setup.sh`가 생성) | `monitoring/alertmanager/` |
+| 리뷰 | 8~11단계 코드리뷰에서 나온 5건 수정: 한 주문의 PG 오류가 대사 전체를 막던 문제, 주기 작업 스레드 분리, 재발급 중 DB 오류 시 로그아웃되던 문제, `sid`만 알면 남의 로그인을 끊을 수 있던 문제, 로그아웃 기록 유지 시간 | `PaymentReconciler`, `SchedulingConfig`, `LoginSessionStore` |
 | 정리 | 서버 주소를 `config/`로 분리(공개 대비), `TestDatabaseGuard`, `run.bat`, JWT 키 고정 | `config-example/` |
 
 Flyway 마이그레이션은 V1~V9까지 운영/테스트 DB 모두 적용됨. 운영 DB에는 샘플 공연 1개(레미제라블, 30석)만 있고 회원·예매는 비어 있다.
@@ -70,6 +71,7 @@ Redis 8 · Kafka 4.3 · Micrometer/Prometheus/Grafana · Gradle 9 (Kotlin DSL). 
 - `config/application-test.properties`가 테스트 DB를 가리킨다. 없으면 `TestDatabaseGuard`가 테스트를 멈춘다 (운영 DB 보호).
 - 테스트에서는 Outbox 자동 릴레이가 꺼져 있고 `OutboxRelay.publishPending()`을 직접 부른다. 예매 자동 취소와 결제 대사도 꺼져 있고 `ReservationExpirer`, `PaymentReconciler`를 직접 부른다.
 - 경보 규칙(`alerts.yml`)을 고치면 `alerts.test.yml`도 맞추고, 모니터링 서버에서 `docker exec prometheus promtool test rules /etc/prometheus/alerts.test.yml`로 확인한다.
+- `@Scheduled` 작업을 추가하면 `SchedulingConfig`의 스레드 수(`JOB_COUNT`)도 늘리고 `ScheduledJobsTest`에 넣는다.
 - 코드가 안 바뀌면 Gradle이 이전 결과를 재사용한다. 서버 설정만 바꾸고 확인할 때는 `--rerun`을 붙인다.
 
 ## 운영 DB 확인용 데이터
