@@ -4,7 +4,7 @@
 설계와 단계별 상세 내용은 README.md에 있다. 이 파일은 진행 상황, 작업 방법, 지켜야 할 규칙을 담는다.
 
 ## 진행 상황 (2026-12 기준)
-단계마다 커밋해서 GitHub(origin/main)에 올려 두었다. 테스트 58개 전부 통과 상태.
+단계마다 커밋해서 GitHub(origin/main)에 올려 두었다. 테스트 69개 전부 통과 상태.
 
 | 단계 | 내용 | 핵심 위치 |
 |---|---|---|
@@ -18,6 +18,7 @@
 | 7 | Micrometer 업무 지표, `/actuator/prometheus`(IP 제한), Prometheus 경보 4개, Grafana 대시보드 | `TicketingMetrics`, `monitoring/` |
 | 8 | 10분 안에 결제하지 않은 예매 자동 취소 (`@Scheduled`, SKIP LOCKED, 확정/취소와 겹칠 때 행 잠금) | `ReservationExpirer`, `ReservationExpiryScheduler` |
 | 9 | 결제 결과 대사: 결과를 모르는 결제를 PG에 조회해 확정/환불. 취소·이중 결제가 겹칠 때 환불 누락/오환불 수정 | `PaymentReconciler`, `ReservationPaymentService` |
+| 10 | 리프레시 토큰(회전, 재사용 감지) + 로그아웃. 액세스 토큰 30분, 리프레시 토큰 14일. 로그인이 Redis에 의존 | `LoginSessionStore`, `RevokedSessionValidator` |
 | 정리 | 서버 주소를 `config/`로 분리(공개 대비), `TestDatabaseGuard`, `run.bat`, JWT 키 고정 | `config-example/` |
 
 Flyway 마이그레이션은 V1~V9까지 운영/테스트 DB 모두 적용됨. 운영 DB에는 샘플 공연 1개(레미제라블, 30석)만 있고 회원·예매는 비어 있다.
@@ -31,7 +32,6 @@ Flyway 마이그레이션은 V1~V9까지 운영/테스트 DB 모두 적용됨. �
 우선순위 순. 사용자가 고르면 진행한다.
 1. **Alertmanager**: Prometheus 경보를 메일/슬랙으로 받기 (`monitoring/docker-compose.yml`에 추가).
 2. **네이티브 이미지 (보너스)**: GraalVM 네이티브 이미지 빌드. 기동 시간·메모리 비교.
-3. 리프레시 토큰 / 로그아웃 (Redis에 저장). 지금은 액세스 토큰(1시간)만 있다.
 
 알려진 한계 (지금은 그대로 둠)
 - 첫 커밋(9b2d77e) 기록에는 사설 IP가 남아 있다. 사설망 주소라 지우지 않기로 했다.

@@ -6,6 +6,8 @@ public enum ErrorCode {
 
 	DUPLICATE_EMAIL(HttpStatus.CONFLICT, "이미 가입된 이메일입니다."),
 	INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다."),
+	INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "로그인이 만료되었습니다. 다시 로그인해 주세요."),
+	LOGIN_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "지금은 로그인을 처리할 수 없습니다. 잠시 후 다시 시도해 주세요."),
 	PERFORMANCE_NOT_FOUND(HttpStatus.NOT_FOUND, "공연을 찾을 수 없습니다."),
 	DUPLICATE_SECTION(HttpStatus.BAD_REQUEST, "구역 이름이 중복되었습니다."),
 	SEAT_NOT_FOUND(HttpStatus.NOT_FOUND, "좌석을 찾을 수 없습니다."),

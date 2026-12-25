@@ -54,20 +54,31 @@ curl -X POST http://localhost:8090/api/reservations -H "Authorization: Bearer {a
 
 ### 4. 회원가입, 로그인, 토큰
 1. `POST /api/auth/signup` `{ "email", "password"(8~64자), "name" }`
-2. `POST /api/auth/login` → `{ "accessToken": "eyJ...", "tokenType": "Bearer", "expiresIn": 3600 }`
+2. `POST /api/auth/login` → `{ "accessToken": "eyJ...", "tokenType": "Bearer", "expiresIn": 1800, "refreshToken": "...", "refreshExpiresIn": 1209600 }`
 3. 이후 요청 헤더에 `Authorization: Bearer {accessToken}`
+4. 액세스 토큰이 만료되면(30분) `POST /api/auth/refresh` `{ "refreshToken" }` → 두 토큰을 모두 새로 받는다
+5. 로그아웃: `POST /api/auth/logout` `{ "refreshToken" }`
+
+4, 5번을 부를 때는 `Authorization` 헤더를 빼야 한다 (만료된 토큰이 들어 있으면 그것 때문에 401이 난다).
 
 | 경로 | 권한 |
 |---|---|
-| `POST /api/auth/signup`, `/api/auth/login`, `GET /api/performances/**`, Swagger | 누구나 |
+| `POST /api/auth/signup`, `login`, `refresh`, `logout`, `GET /api/performances/**`, Swagger | 누구나 |
 | `/api/reservations/**`, `/api/members/me` | 로그인 |
 | `/api/admin/**` | `ADMIN` |
 
 - **JWT 서명 키**: 환경 변수 `JWT_SECRET`(32바이트 이상)으로 준다. 없으면 기동할 때마다 임의 키가 생겨 재시작 시 기존 토큰이 무효가 된다.
-- **관리자 만들기**: 가입한 뒤 DB에서 권한을 올리고 **다시 로그인**한다 (권한은 토큰 안에 들어 있어서 재발급해야 반영됨).
+- **관리자 만들기**: 가입한 뒤 DB에서 권한을 올리고 **다시 로그인하거나 토큰을 재발급**받는다 (권한은 토큰 안에 들어 있어서 새 토큰부터 반영됨).
   ```sql
   UPDATE member SET role = 'ADMIN' WHERE email = '관리자이메일';
   ```
+
+리프레시 토큰과 로그아웃 (`LoginSessionStore`, Redis):
+- **회전(rotation)**: 재발급할 때마다 리프레시 토큰을 바꾼다. 비교와 교체는 Lua 스크립트로 한 번에 해서, 동시에 보내도 하나만 성공한다.
+- **재사용 감지**: 이미 쓴 토큰이 다시 오면 도난으로 보고 그 로그인을 통째로 끊는다. 클라이언트는 재발급 요청을 동시에 여러 번 보내면 안 된다.
+- **로그아웃**: JWT는 취소할 수 없으므로, 로그아웃한 세션 id(`sid`)를 액세스 토큰 유효 기간만큼 Redis에 적어 두고 매 요청에서 확인한다.
+- Redis에는 토큰 원문 대신 SHA-256 해시만 저장한다. 만료된 세션은 TTL로 저절로 지워진다.
+- **Redis가 꺼지면**: 이미 로그인한 사용자는 계속 쓸 수 있고, 로그인/재발급/로그아웃은 503이 난다. 그동안은 로그아웃한 액세스 토큰도 만료(최대 30분)까지 통과한다.
 
 ### 5. Swagger UI와 관리자 API
 - Swagger UI: http://localhost:8090/swagger-ui.html
@@ -306,4 +317,7 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
 - [x] 6-1. 예매 완료/취소 이벤트 → Spring 이벤트(`@TransactionalEventListener` + `@Async`)로 알림 분리
 - [x] 6-2. 이벤트 유실 방지: Transactional Outbox → Kafka → 알림 소비자 (eventId로 중복 무시)
 - [x] 7. Actuator + Micrometer 업무 지표 + Prometheus(경보 규칙) + Grafana 대시보드
-- [ ] 8. (보너스) GraalVM 네이티브 이미지 빌드
+- [x] 8. 결제하지 않은 예매 자동 취소 (`@Scheduled`)
+- [x] 9. 결제 결과 대사 (PG 조회 API), 취소/이중 결제 시 환불 오류 수정
+- [x] 10. 리프레시 토큰(회전, 재사용 감지)과 로그아웃 (Redis)
+- [ ] 11. (보너스) GraalVM 네이티브 이미지 빌드

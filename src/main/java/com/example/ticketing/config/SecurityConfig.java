@@ -34,7 +34,8 @@ public class SecurityConfig {
 				.requestMatchers("/actuator/prometheus").access(fromIps(monitoringIps))
 				.requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
 				.requestMatchers("/mock-pg/**").permitAll() // 개발용 가짜 결제사 (외부 서버 역할)
-				.requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login").permitAll()
+				.requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login", "/api/auth/refresh",
+						"/api/auth/logout").permitAll() // 재발급/로그아웃은 리프레시 토큰으로 확인한다
 				.requestMatchers(HttpMethod.GET, "/api/performances/**").permitAll()
 				.requestMatchers("/api/admin/**").hasRole("ADMIN")
 				.anyRequest().authenticated())

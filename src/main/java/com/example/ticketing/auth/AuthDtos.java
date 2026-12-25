@@ -20,12 +20,13 @@ public final class AuthDtos {
 	public record LoginRequest(@NotBlank String email, @NotBlank String password) {
 	}
 
-	public record TokenResponse(String accessToken, String tokenType, long expiresIn) {
+	/** 재발급과 로그아웃 요청 */
+	public record RefreshTokenRequest(@NotBlank @Size(max = 200) String refreshToken) {
+	}
 
-		static TokenResponse bearer(String token, long expiresInSeconds) {
-			return new TokenResponse(token, "Bearer", expiresInSeconds);
-		}
-
+	/** @param expiresIn 액세스 토큰이 만료될 때까지 남은 초 */
+	public record TokenResponse(String accessToken, String tokenType, long expiresIn, String refreshToken,
+			long refreshExpiresIn) {
 	}
 
 	public record MemberResponse(Long id, String email, String name, MemberRole role) {

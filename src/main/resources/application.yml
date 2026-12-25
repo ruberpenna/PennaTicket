@@ -52,7 +52,8 @@ ticketing:
     # 32바이트 이상 임의 문자열. 저장소에 넣지 말고 환경 변수 JWT_SECRET으로 준다.
     # 비워 두면 기동할 때마다 임의 키가 만들어져 재시작 시 기존 토큰이 무효가 된다(개발용).
     secret: ${JWT_SECRET:}
-    expiry: 1h
+    expiry: 30m            # 액세스 토큰. 짧게 두고 리프레시 토큰으로 다시 받는다
+    refresh-expiry: 14d    # 리프레시 토큰. 재발급할 때마다 다시 14일로 늘어난다
     issuer: ticketing
   notification:
     simulated-delay: 1s    # 외부 알림 API가 느린 상황 흉내 (비동기라 결제 응답에는 영향 없음)

@@ -78,7 +78,7 @@ public class MockPgController {
 				request.amount(), attempt);
 
 		if ("tok_lost_response".equals(request.paymentToken())) {
-			ApproveResponse response = approved.computeIfAbsent(idempotencyKey, k -> newApproval(request));
+			ApproveResponse response = approveNow(idempotencyKey, request);
 			Thread.sleep(slowResponseDelay);
 			return ResponseEntity.ok(response);
 		}
@@ -136,15 +136,10 @@ public class MockPgController {
 		return (count != null) ? count.get() : 0;
 	}
 
+	/** 같은 키가 동시에 들어와도 승인은 한 번만: 확인과 저장을 computeIfAbsent로 한 번에 한다 (get 후 put이면 두 번 승인될 수 있다). */
 	private ApproveResponse approveNow(String idempotencyKey, ApproveRequest request) {
-		ApproveResponse response = newApproval(request);
-		approved.put(idempotencyKey, response);
-		return response;
-	}
-
-	private static ApproveResponse newApproval(ApproveRequest request) {
-		return new ApproveResponse("pay_" + UUID.randomUUID(), request.orderId(), request.amount(),
-				LocalDateTime.now());
+		return approved.computeIfAbsent(idempotencyKey, key -> new ApproveResponse("pay_" + UUID.randomUUID(),
+				request.orderId(), request.amount(), LocalDateTime.now()));
 	}
 
 }

@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -216,6 +219,25 @@ class PaymentReconciliationTest {
 
 			assertThat(status(target)).isEqualTo(ReservationStatus.CONFIRMED);
 			assertThat(pgStatus(target)).as("%d번째", i).isEqualTo("APPROVED");
+		}
+	}
+
+	@Test
+	void 같은_주문을_동시에_승인_요청해도_PG는_한_번만_승인한다() throws Exception {
+		for (int i = 0; i < 10; i++) {
+			String orderId = "IDEMPOTENT-" + System.nanoTime();
+			CyclicBarrier start = new CyclicBarrier(10);
+			Callable<String> approve = () -> {
+				start.await();
+				return paymentGateway.approve(orderId, 1_000, "tok_success").paymentKey();
+			};
+			Set<String> paymentKeys = new HashSet<>();
+			try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+				for (Future<String> key : executor.invokeAll(Collections.nCopies(10, approve))) {
+					paymentKeys.add(key.get());
+				}
+			}
+			assertThat(paymentKeys).hasSize(1);
 		}
 	}
 
