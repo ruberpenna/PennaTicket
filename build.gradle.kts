@@ -2,6 +2,8 @@ plugins {
 	java
 	id("org.springframework.boot") version "4.1.1"
 	id("io.spring.dependency-management") version "1.1.7"
+	id("org.graalvm.buildtools.native") version "1.1.8" // nativeCompile. Spring Boot 4.1.1이 관리하는 버전
+	id("org.hibernate.orm") version "7.4.5.Final" // Spring Boot가 쓰는 Hibernate와 같은 버전으로 맞춘다
 }
 
 group = "com.example"
@@ -44,4 +46,20 @@ dependencies {
 
 tasks.withType<Test> {
 	useJUnitPlatform()
+}
+
+// 네이티브 이미지에서는 실행 중에 프록시 클래스를 만들 수 없다.
+// 지연 로딩(@ManyToOne LAZY)이 동작하도록 빌드할 때 엔티티 바이트코드에 미리 넣어 둔다.
+hibernate {
+	enhancement {
+	}
+}
+
+// 네이티브 이미지: GraalVM 25가 있는 곳에서 ./gradlew nativeCompile (GitHub Actions의 native.yml이 대신 해 준다)
+graalvmNative {
+	testSupport = false // 테스트는 JVM에서만 돌린다
+	binaries.named("main") {
+		imageName = "ticketing"
+		buildArgs.add("-H:+AddAllCharsets") // 한글 Windows 콘솔(MS949)에서도 로그가 깨지지 않게
+	}
 }

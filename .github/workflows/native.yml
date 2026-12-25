@@ -1,0 +1,59 @@
+# Windows용 네이티브 실행 파일을 만들어 Releases에 올린다.
+# 실행: git tag native-v1 && git push origin native-v1
+# 비밀번호와 서버 주소는 들어가지 않는다. 실행할 때 옆에 있는 config/ 폴더에서 읽는다.
+name: native
+
+on:
+  push:
+    tags: ['native-v*']
+
+permissions:
+  contents: write # Releases에 올리기
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm-community
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: gradle
+          native-image-job-reports: 'true'
+
+      - name: Build
+        run: |
+          set -o pipefail
+          ./gradlew.bat nativeCompile --no-daemon 2>&1 | tee build.log
+
+      # 로그 전체는 로그인해야 볼 수 있어서, 오류 부분만 공개되는 주석으로 남긴다
+      - name: Show errors
+        if: failure()
+        run: |
+          test -f build.log || exit 0
+          text=$(grep -nE 'rror|FAILED|went wrong|Caused by|xception' build.log | tail -40 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=native build::$text"
+
+      - name: Summary
+        run: |
+          text=$(grep -E 'Finished generating|Peak RSS|image heap|code area|in total|BUILD' build.log | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::notice title=native build::$text"
+          ls -l build/native/nativeCompile
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build/native/nativeCompile
+          7z a -tzip ticketing-windows-x64.zip ./*.exe $(ls ./*.dll 2>/dev/null)
+          sha256sum ticketing-windows-x64.zip | tee ticketing-windows-x64.zip.sha256
+          gh release create "$GITHUB_REF_NAME" ticketing-windows-x64.zip ticketing-windows-x64.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --prerelease --title "$GITHUB_REF_NAME" \
+            --notes "Windows x64 네이티브 실행 파일 (GraalVM 25, 학습용). 커밋 $GITHUB_SHA"
