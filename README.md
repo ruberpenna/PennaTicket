@@ -296,6 +296,36 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
   ```
 - 앱 서버 방화벽에서 8090 포트를 모니터링 서버에 열어야 한다.
 
+## k6 HTTP 부하 테스트
+
+전용 로컬 환경에서 실행한다. PostgreSQL에 `CREATE DATABASE ticketing_load_test OWNER ticketing;`으로 빈 DB를 만들고
+개발용 Redis와 Kafka를 준비한다. 아래 명령은 프로젝트 루트에서 실행한다. Flyway V2가 공연 1번에 30석을 만든다.
+실제 결제사나 운영 DB를 연결하지 않는다.
+
+```bash
+./gradlew bootRun --args="--server.address=127.0.0.1 --server.port=28090 --spring.datasource.url=jdbc:postgresql://127.0.0.1:5432/ticketing_load_test --spring.http.serviceclient.payment.base-url=http://127.0.0.1:28090/mock-pg --ticketing.kafka.reservation-topic=reservation-load --spring.kafka.consumer.group-id=load-test"
+```
+
+앱이 준비되면 다른 터미널에서 k6로 한 시나리오씩 실행한다.
+
+```bash
+k6 run -e MODE=read -e USERS=10 -e ROUNDS=10 load/k6.js
+k6 run -e MODE=hot -e USERS=50 load/k6.js
+k6 run -e MODE=flow -e USERS=10 -e ROUNDS=3 load/k6.js
+```
+
+| 모드 | VU(가상 사용자)별 작업 | 통과 기준 |
+|---|---|---|
+| read | 좌석 조회 | 매번 비어 있지 않은 목록 반환 |
+| hot | 같은 좌석 예매 | 전체 201 한 건, 나머지 409, 내 예매 한 건 확인 후 취소 |
+| flow | VU별 다른 좌석 예매 → 모의 결제 → 취소 | 매번 확정과 즉시 취소(204) 성공, 종료 시 좌석 반환 확인 |
+
+- 기본값은 `MODE=hot`, `PORT=28090`, `USERS=20`(2~300), `ROUNDS=1`(hot) 또는 5(나머지, 1~100)다. flow는 빈 좌석 수 이내로 지정한다.
+- 총 완료 횟수가 USERS × ROUNDS와 일치해야 한다. HTTP 오류와 검사 실패는 허용하지 않으며 hot 예매에만 409를 허용한다.
+  준비와 정리를 제외한 개별 요청의 p95 기준은 기본 1,500ms 미만이다. `-e P95_MS=1000`으로 변경할 수 있다. 기준 미달은 종료 코드로 확인한다.
+- 쓰기 모드는 실행마다 테스트 계정 하나를 만들고 모든 VU가 해당 세션을 공유한다. 인증 부하는 측정하지 않는다.
+  종료 시 로그아웃하며 계정과 예매·결제 이력은 DB에 남는다. 강제 종료 시 미취소 예매가 남을 수 있다.
+
 ## 좌석 동시 예매 제어 5가지 비교
 Flyway V11의 PostgreSQL 부분 유니크 인덱스 `uk_active_reservation_seat`는 좌석마다 취소되지 않은 예매를 한 건만 허용한다.
 `PENDING`, `CONFIRMED`, `REFUND_PENDING` 모두 좌석을 점유한다. `CANCELLED` 이력은 보존한 채 재예매할 수 있다.
