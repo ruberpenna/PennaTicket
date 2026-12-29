@@ -13,6 +13,8 @@ spring:
       group-id: ticketing-notification-test
 
 ticketing:
+  toss:
+    enabled: false
   jwt:
     refresh-expiry: 5m   # 테스트가 만든 로그인 세션이 Redis에 오래 남지 않게
   kafka:

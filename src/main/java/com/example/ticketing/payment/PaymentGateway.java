@@ -7,6 +7,7 @@ import com.example.ticketing.payment.PaymentClient.ApproveResponse;
 import com.example.ticketing.payment.PaymentClient.PaymentStatusResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
@@ -23,9 +24,16 @@ public class PaymentGateway {
 	private static final Logger log = LoggerFactory.getLogger(PaymentGateway.class);
 
 	private final PaymentClient paymentClient;
+	private final TossPayments toss;
 
 	public PaymentGateway(PaymentClient paymentClient) {
+		this(paymentClient, null);
+	}
+
+	@Autowired
+	public PaymentGateway(PaymentClient paymentClient, TossPayments toss) {
 		this.paymentClient = paymentClient;
+		this.toss = toss;
 	}
 
 	/**
@@ -44,6 +52,20 @@ public class PaymentGateway {
 		return paymentClient.approve(orderId, new ApproveRequest(orderId, amount, paymentToken));
 	}
 
+	// 토스 승인은 한 번만 호출하고 응답 유실 시 주문 조회로 복구한다.
+	public ApproveResponse confirmToss(String orderId, long amount, String key) {
+		return toss.confirm(orderId, amount, key);
+	}
+
+	public void cancel(String orderId, String paymentKey) {
+		if (orderId.startsWith("penna-")) {
+			toss.cancel(orderId, paymentKey);
+		}
+		else {
+			cancel(paymentKey);
+		}
+	}
+
 	public void cancel(String paymentKey) {
 		// 응답 유실 후 재시도하거나 늦은 승인 보상과 겹쳐도 한 결제에 같은 전액 환불 키를 쓴다.
 		var result = paymentClient.cancel(paymentKey, "refund-" + paymentKey);
@@ -54,6 +76,9 @@ public class PaymentGateway {
 
 	/** PG에 남아 있는 결제 결과. 결제된 적이 없으면 비어 있다. */
 	public Optional<PaymentStatusResponse> find(String orderId) {
+		if (orderId.startsWith("penna-")) {
+			return toss.find(orderId);
+		}
 		try {
 			return Optional.of(paymentClient.findByOrderId(orderId));
 		}

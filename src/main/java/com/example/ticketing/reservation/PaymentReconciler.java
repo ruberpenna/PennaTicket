@@ -85,7 +85,12 @@ public class PaymentReconciler {
 	}
 
 	private void reconcile(Long id, LocalDateTime retryAt) {
-		Optional<PaymentStatusResponse> payment = paymentGateway.find(Reservation.orderIdOf(id));
+		var target = reservationService.paymentTarget(id);
+		Optional<PaymentStatusResponse> payment = paymentGateway.find(target.orderId());
+		if (payment.isPresent() && (!target.orderId().equals(payment.get().orderId())
+				|| payment.get().amount() != target.amount())) {
+			throw new IllegalStateException("PG 주문 번호 또는 금액 불일치");
+		}
 		if (payment.isPresent() && payment.get().isApproved()) {
 			boolean confirmed = reservationPaymentService.confirmOrRefund(id, payment.get().paymentKey()).isPresent();
 			log.info("결제 대사: PG에서 승인된 결제 발견 → {} reservationId={}", confirmed ? "예매 확정" : "환불", id);

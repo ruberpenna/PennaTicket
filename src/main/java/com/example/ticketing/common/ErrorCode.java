@@ -4,6 +4,8 @@ import org.springframework.http.HttpStatus;
 
 public enum ErrorCode {
 
+	INVALID_PAYMENT_ORDER(HttpStatus.BAD_REQUEST, "결제 방식, 주문 번호 또는 금액을 확인해 주세요."),
+
 	QUEUE_REQUIRED(HttpStatus.TOO_MANY_REQUESTS, "대기열에서 입장한 뒤 예매해 주세요."),
 	QUEUE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "예매 대기열을 사용할 수 없습니다."),
 

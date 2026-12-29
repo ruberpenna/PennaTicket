@@ -13,6 +13,7 @@ import com.example.ticketing.common.BusinessException;
 import com.example.ticketing.common.ErrorCode;
 import com.example.ticketing.common.PageResponse;
 import com.example.ticketing.common.TicketingMetrics;
+import com.example.ticketing.payment.TossPayments;
 import com.example.ticketing.reservation.ReservationDtos.GradeSalesResponse;
 import com.example.ticketing.reservation.ReservationDtos.MyReservationResponse;
 import com.example.ticketing.reservation.ReservationDtos.PaymentResponse;
@@ -41,15 +42,17 @@ public class ReservationService {
 	private final Duration paymentTimeout;
 	private final Duration refundRetryDelay;
 	private final ReservationQueue queue;
+	private final TossPayments toss;
 
 	/** SeatReserver 구현 빈 5개가 List로 주입된다 → 전략별 Map으로 정리 */
 	public ReservationService(ReservationRepository reservationRepository, List<SeatReserver> seatReservers,
 			@Value("${ticketing.reservation.lock-strategy:PESSIMISTIC}") LockStrategy defaultStrategy,
-			ApplicationEventPublisher events, TicketingMetrics metrics, ReservationQueue queue,
+			ApplicationEventPublisher events, TicketingMetrics metrics, ReservationQueue queue, TossPayments toss,
 			@Value("${ticketing.reservation.payment-timeout:10m}") Duration paymentTimeout,
 			@Value("${ticketing.reservation.refund-reconciliation.retry-delay:1m}") Duration refundRetryDelay) {
 		this.refundRetryDelay = refundRetryDelay;
 		this.queue = queue;
+		this.toss = toss;
 		this.reservationRepository = reservationRepository;
 		this.seatReservers = seatReservers.stream()
 			.collect(Collectors.toUnmodifiableMap(SeatReserver::strategy, Function.identity()));
@@ -157,11 +160,49 @@ public class ReservationService {
 	 */
 	@Transactional
 	public PaymentTarget preparePayment(Long reservationId, Long memberId) {
-		Reservation reservation = checkOwner(reservationRepository.findByIdForUpdate(reservationId), memberId);
-		if (reservation.getReservedAt().isBefore(LocalDateTime.now().minus(paymentTimeout))) {
-			throw new BusinessException(ErrorCode.RESERVATION_NOT_PAYABLE);
+		Reservation reservation = payable(reservationId, memberId);
+		if (toss.enabled() || !reservation.orderId().equals(Reservation.orderIdOf(reservationId))) {
+			throw new BusinessException(ErrorCode.INVALID_PAYMENT_ORDER);
 		}
 		reservation.requestPayment();
+		return target(reservation);
+	}
+
+	private Reservation payable(Long reservationId, Long memberId) {
+		Reservation reservation = checkOwner(reservationRepository.findByIdForUpdate(reservationId), memberId);
+		if (!reservation.isPending() || reservation.getReservedAt().isBefore(LocalDateTime.now().minus(paymentTimeout))) {
+			throw new BusinessException(ErrorCode.RESERVATION_NOT_PAYABLE);
+		}
+		return reservation;
+	}
+
+	@Transactional
+	public PaymentTarget checkout(Long id, Long memberId) {
+		Reservation reservation = payable(id, memberId);
+		if (!toss.enabled() || reservation.getPaymentRequestedAt() != null) {
+			throw new BusinessException(ErrorCode.RESERVATION_NOT_PAYABLE);
+		}
+		reservation.openTossOrder();
+		return target(reservation);
+	}
+
+	@Transactional
+	public PaymentTarget prepareToss(Long id, Long memberId, String orderId, long amount) {
+		Reservation reservation = payable(id, memberId);
+		if (!toss.enabled() || !orderId.startsWith("penna-") || !reservation.orderId().equals(orderId)
+				|| reservation.getSeat().getPrice() != amount || reservation.getPaymentRequestedAt() != null) {
+			throw new BusinessException(ErrorCode.INVALID_PAYMENT_ORDER);
+		}
+		reservation.requestPayment();
+		return target(reservation);
+	}
+
+	@Transactional(readOnly = true)
+	public PaymentTarget paymentTarget(Long id) {
+		return target(reservationRepository.findById(id).orElseThrow());
+	}
+
+	private PaymentTarget target(Reservation reservation) {
 		return new PaymentTarget(reservation.orderId(), reservation.getSeat().getPrice());
 	}
 

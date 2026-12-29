@@ -1,6 +1,7 @@
 package com.example.ticketing.reservation;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 import com.example.ticketing.common.BusinessException;
 import com.example.ticketing.common.ErrorCode;
@@ -40,6 +41,8 @@ public class Reservation {
 	/** 결제사(PG)가 돌려준 결제 식별자. 환불할 때 쓴다. */
 	private String paymentKey;
 
+	private String tossOrderId;
+
 	private LocalDateTime paidAt;
 
 	/** PG에 승인을 요청한 시각. 값이 남아 있으면 결제 결과를 아직 모른다는 뜻 (PaymentReconciler가 확인한다). */
@@ -72,7 +75,13 @@ public class Reservation {
 
 	/** PG에 보낼 주문 번호. 같은 예매는 항상 같은 값이라 결제 재시도 시 중복 결제 방지 키로도 쓴다. */
 	public String orderId() {
-		return orderIdOf(id);
+		return tossOrderId != null ? tossOrderId : orderIdOf(id);
+	}
+
+	void openTossOrder() {
+		if (tossOrderId == null) {
+			tossOrderId = "penna-" + UUID.randomUUID();
+		}
 	}
 
 	static String orderIdOf(Long reservationId) {

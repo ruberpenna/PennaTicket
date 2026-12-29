@@ -47,14 +47,16 @@ public class RefundReconciler {
 	}
 
 	private void reconcile(Long id, RefundTarget target) {
-		String orderId = Reservation.orderIdOf(id);
+		var order = reservations.paymentTarget(id);
+		String orderId = order.orderId();
 		var payment = gateway.find(orderId)
 			.orElseThrow(() -> new IllegalStateException("PG에 결제 내역이 없습니다."));
-		if (!orderId.equals(payment.orderId()) || !target.paymentKey().equals(payment.paymentKey())) {
+		if (!orderId.equals(payment.orderId()) || !target.paymentKey().equals(payment.paymentKey())
+				|| order.amount() != payment.amount()) {
 			throw new IllegalStateException("PG 주문 번호 또는 결제 키가 일치하지 않습니다.");
 		}
 		if (payment.isApproved()) {
-			gateway.cancel(target.paymentKey());
+			gateway.cancel(orderId, target.paymentKey());
 		}
 		else if (!"CANCELLED".equals(payment.status())) {
 			throw new IllegalStateException("PG 환불 상태를 확인할 수 없습니다.");

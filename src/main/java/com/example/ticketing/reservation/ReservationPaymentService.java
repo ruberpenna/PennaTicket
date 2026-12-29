@@ -39,10 +39,19 @@ public class ReservationPaymentService {
 
 	public PaymentResponse pay(Long reservationId, Long memberId, String paymentToken) {
 		PaymentTarget target = reservationService.preparePayment(reservationId, memberId);
+		return approve(reservationId, target, paymentToken, false);
+	}
 
+	public PaymentResponse confirmToss(Long id, Long memberId, String orderId, long amount, String key) {
+		PaymentTarget target = reservationService.prepareToss(id, memberId, orderId, amount);
+		return approve(id, target, key, true);
+	}
+
+	private PaymentResponse approve(Long reservationId, PaymentTarget target, String paymentToken, boolean toss) {
 		ApproveResponse approved;
 		try {
-			approved = paymentGateway.approve(target.orderId(), target.amount(), paymentToken);
+			approved = toss ? paymentGateway.confirmToss(target.orderId(), target.amount(), paymentToken)
+					: paymentGateway.approve(target.orderId(), target.amount(), paymentToken);
 			metrics.payment("approved");
 		}
 		catch (RuntimeException e) {
@@ -67,7 +76,7 @@ public class ReservationPaymentService {
 		}
 		catch (BusinessException e) {
 			log.warn("결제 승인 후 예매 확정 실패 → PG 결제 취소 reservationId={}", reservationId);
-			paymentGateway.cancel(paymentKey);
+			paymentGateway.cancel(reservationService.paymentTarget(reservationId).orderId(), paymentKey);
 			return Optional.empty();
 		}
 	}
@@ -82,7 +91,7 @@ public class ReservationPaymentService {
 					return false;
 				}
 				try {
-					paymentGateway.cancel(paymentKey);
+					paymentGateway.cancel(reservationService.paymentTarget(reservationId).orderId(), paymentKey);
 				}
 				catch (RuntimeException e) {
 					log.warn("환불 결과 미확인, 대사에서 재확인 reservationId={}", reservationId, e);

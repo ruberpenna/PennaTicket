@@ -9,6 +9,7 @@ const dialog = $('dialog');
 let session = JSON.parse(sessionStorage.getItem('penna') || 'null');
 let refreshing, toastTimer, stream, poll, generation = 0, page = 0;
 let shows = [], show, seats = [], selected, admission, working = false;
+let paymentConfig;
 const view = () => ['#tickets','#alerts'].includes(location.hash) ? location.hash.slice(1) : 'book';
 
 function notify(text) {
@@ -21,7 +22,10 @@ function notify(text) {
 function save(tokens) {
   session = tokens;
   if (tokens) sessionStorage.setItem('penna', JSON.stringify(tokens));
-  else sessionStorage.removeItem('penna');
+  else {
+    sessionStorage.removeItem('penna');
+    sessionStorage.removeItem('tossOrder');
+  }
   $('account').textContent = tokens ? '로그아웃' : '로그인';
 }
 
@@ -313,7 +317,10 @@ async function personal(number) {
     $('entries').textContent = '로그인 후 확인할 수 있습니다.';
     return login();
   }
-  const data = await api(tickets ? '/reservations/me?page=' + page : '/notifications/me').catch(error => {
+  const [data, config] = await Promise.all([
+    api(tickets ? '/reservations/me?page=' + page : '/notifications/me'),
+    tickets ? api('/reservations/payment-config') : null
+  ]).catch(error => {
     if (id === generation) $('entries').textContent = '조회에 실패했습니다. 다시 시도해 주세요.';
     throw error;
   });
@@ -323,12 +330,14 @@ async function personal(number) {
       || '아직 알림이 없습니다.';
     return;
   }
+  paymentConfig = config;
+  const payLabel = config.enabled ? '토스 테스트 결제' : '모의 결제';
   $('entries').innerHTML = data.content.map(r => `<article>
     <div class="row"><h2>${html(r.performanceTitle)}</h2><span class="tag">${labels[r.status]}</span></div>
     <p>${date(r.startAt)} · ${html(r.section)}구역 ${html(r.seatNumber)}번 · ${html(r.grade)}석</p>
     <div class="row"><b>${won(r.price)}</b><div>
     ${['PENDING','CONFIRMED'].includes(r.status) ? '<button data-cancel="' + r.reservationId + '">예매 취소</button>' : ''}
-    ${r.status === 'PENDING' ? '<button class="primary" data-pay="' + r.reservationId + '">모의 결제</button>' : ''}
+    ${r.status === 'PENDING' ? '<button class="primary" data-pay="' + r.reservationId + '">' + payLabel + '</button>' : ''}
     </div></div>
     <small>예매 번호 R-${r.reservationId} · ${date(r.reservedAt)}</small>
   </article>`).join('') || '예매 내역이 없습니다.';
@@ -343,12 +352,18 @@ $('reload').onclick = () => run(() => personal(page));
 $('entries').onclick = event => {
   const { pay, cancel } = event.target.dataset;
   if (!pay && !cancel) return;
-  modal(pay ? '모의 결제' : '예매 취소', `
+  modal(pay ? event.target.textContent : '예매 취소', `
     <p>예매 번호 R-${pay || cancel}</p>
     <p>${pay ? '실제 금액은 청구되지 않습니다.' : '취소하면 좌석이 반환되며 되돌릴 수 없습니다.'}</p><br>
     <button id="confirm" class="primary">${pay ? '결제하기' : '취소 확정'}</button>`);
   $('confirm').onclick = () => run(async () => {
     const path = '/reservations/' + (pay || cancel);
+    if (pay && paymentConfig.enabled) {
+      const order = await api(path + '/toss/checkout','POST');
+      sessionStorage.setItem('tossOrder', JSON.stringify({ ...order, id:pay, clientKey:paymentConfig.clientKey }));
+      location.assign('/ui/toss.html');
+      return;
+    }
     if (pay) await api(path + '/payment','POST',{ paymentToken:'tok_success' });
     else await api(path,'DELETE');
     dialog.close();
@@ -384,6 +399,29 @@ function navigate() {
     notify(e.status ? e.message : '연결을 확인하고 새로고침해 주세요.');
   });
 }
-save(session);
-window.addEventListener('hashchange', navigate);
-navigate();
+async function start() {
+  save(session);
+  const query = new URLSearchParams(location.search);
+  if (query.has('toss')) {
+    history.replaceState(null, '', '/#tickets');
+    const order = JSON.parse(sessionStorage.getItem('tossOrder'));
+    sessionStorage.removeItem('tossOrder');
+    const paymentKey = query.get('paymentKey');
+    if (query.get('toss') !== 'success' || !session || !order || !paymentKey ||
+        order.orderId !== query.get('orderId') || order.amount !== Number(query.get('amount'))) {
+      notify('결제 인증이 취소됐거나 주문 정보가 일치하지 않습니다.');
+    } else {
+      $('title').textContent = '결제 승인 확인 중';
+      try {
+        await api('/reservations/' + order.id + '/toss/confirm', 'POST',
+          { paymentKey, orderId:order.orderId, amount:order.amount });
+        notify('토스 테스트 결제가 완료됐습니다.');
+      } catch {
+        notify('승인 결과를 확인하지 못했습니다. 내 예매를 새로고침해 주세요.');
+      }
+    }
+  }
+  window.addEventListener('hashchange', navigate);
+  navigate();
+}
+start();

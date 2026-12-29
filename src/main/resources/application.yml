@@ -42,12 +42,16 @@ spring:
   http:
     serviceclient:
       payment:               # @ImportHttpServices(group = "payment") 설정
-        # 실제 PG로 바꿀 때는 PAYMENT_BASE_URL만 바꾸면 된다. 기본값은 이 앱 안의 모의 PG.
+        # 모의 PG 전용. 토스 테스트 API 주소는 별도 클라이언트에서 고정한다.
         base-url: ${PAYMENT_BASE_URL:http://localhost:${server.port}/mock-pg}
         connect-timeout: 1s
         read-timeout: 2s     # 외부 API는 반드시 타임아웃을 건다 (없으면 스레드가 무한정 기다림)
 
 ticketing:
+  toss:
+    enabled: ${TOSS_ENABLED:false}
+    client-key: ${TOSS_CLIENT_KEY:}
+    secret-key: ${TOSS_SECRET_KEY:}
   seats:
     stream:
       interval: 1s

@@ -2,6 +2,7 @@ package com.example.ticketing.config;
 
 import com.example.ticketing.mockpg.MockPgController;
 import com.example.ticketing.payment.PaymentClient;
+import com.example.ticketing.payment.TossPayments;
 import com.example.ticketing.performance.SeatRepository.SeatState;
 import com.example.ticketing.reservation.ReservationEvent;
 import com.example.ticketing.reservation.ReservationResult;
@@ -23,7 +24,7 @@ import org.springframework.security.oauth2.jwt.JwtClaimAccessor;
  * - &#64;CurrentMemberId의 SpEL 식이 부르는 메서드
  */
 @Configuration(proxyBeanMethods = false)
-@RegisterReflectionForBinding({ SeatState.class, ReservationResult.Reserved.class, ReservationEvent.Confirmed.class,
+@RegisterReflectionForBinding({ TossPayments.Payment.class, SeatState.class, ReservationResult.Reserved.class, ReservationEvent.Confirmed.class,
 		ReservationEvent.Cancelled.class, PaymentClient.PgError.class, MockPgController.ApproveResponse.class,
 		MockPgController.CancelResponse.class, MockPgController.StatusResponse.class,
 		MockPgController.ErrorResponse.class })

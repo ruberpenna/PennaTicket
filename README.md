@@ -65,7 +65,7 @@ curl -X POST http://localhost:8090/api/reservations -H "Authorization: Bearer {a
 4. **알림**에서 최근 20건을 확인한다. 비동기로 처리되므로 예매 직후에는 표시가 늦을 수 있다.
 
 브라우저 탭의 `sessionStorage`에 토큰을 저장하고 인증이 만료되면 재발급한다. 공용 PC에서는 로그아웃한다.
-공연과 좌석 현황은 공개되며 내 예매와 알림에는 인증이 필요하다. 이 화면은 모의 PG 환경용이다.
+공연과 좌석 현황은 공개되며 내 예매와 알림에는 인증이 필요하다. 기본 모의 PG와 토스페이먼츠 테스트 결제창을 지원한다.
 
 #### 브라우저 통합 테스트
 
@@ -138,7 +138,41 @@ POST /api/reservations/{id}/payment {paymentToken} → PG 승인 → CONFIRMED
 DELETE /api/reservations/{id}                    → 204 취소 완료 / 202 환불 확인 대기
 10분 안에 결제하지 않으면                           → 자동으로 CANCELLED, 좌석 반환, 알림
 ```
-PG는 이 앱 안의 **모의 PG**(`/mock-pg/**`)를 HTTP로 호출한다. 실제 PG로 바꿀 때는 `PAYMENT_BASE_URL`만 바꾼다.
+기본값은 이 앱 안의 **모의 PG**(`/mock-pg/**`)다. `PAYMENT_BASE_URL`은 모의 PG 주소 전용이다.
+
+#### 토스페이먼츠 테스트 결제창
+
+1. [개발자센터](https://developers.tosspayments.com/)에서 같은 상점의 **API 개별 연동** 테스트 키 한 쌍을 준비한다.
+   결제위젯 키나 라이브 키는 사용할 수 없다. 시크릿 키는 서버에서만 관리한다.
+2. 서버 환경 변수 `TOSS_ENABLED=true`, `TOSS_CLIENT_KEY`, `TOSS_SECRET_KEY`를 지정하거나 Git에서 제외된
+   `config/application.properties`에 아래 항목을 설정하고 재시작한다. 모의 PG로 돌아가려면 활성화를 해제한다.
+
+```properties
+ticketing.toss.enabled=true
+ticketing.toss.client-key=<test_ck_로 시작하는 클라이언트 키>
+ticketing.toss.secret-key=<test_sk_로 시작하는 시크릿 키>
+```
+
+3. 좌석을 예매한 뒤 **내 예매 → 토스 테스트 결제 → 결제하기**를 누른다. 같은 탭에서 카드 인증을 마치고
+   예매 확정 상태와 개발자센터 테스트 결제 내역을 확인한다. 예매 취소 후 양쪽에서 전액 취소 여부를 확인한다.
+   테스트 전용 DB와 상점을 사용한다. 미처리 거래가 있으면 해당 상점 키와 설정을 유지한다.
+
+로그인한 사용자의 `GET /api/reservations/payment-config`는 활성 여부와 공개 클라이언트 키만 반환한다.
+`POST /api/reservations/{id}/toss/checkout`은 좌석 가격과 V13에서 추가한 주문 번호를 반환한다.
+결제창 인증 후 `POST /api/reservations/{id}/toss/confirm`에 `paymentKey`, `orderId`, `amount`를 보낸다.
+서버는 소유자와 결제 기한, 주문과 금액을 검증한다. 토스 활성 시 기존 모의 승인 경로를 차단한다.
+인증만 마치고 브라우저를 닫으면 서버 승인이 진행되지 않는다.
+
+승인 결과가 불명확하면 기존 대사 작업이 같은 주문을 조회한다. 처리 중이거나 부분 취소된 응답은 자동 확정하지 않는다.
+전액 취소는 기존 DELETE 경로를 사용하며 환불 확인이 늦어지면 202로 응답한다.
+지원 범위는 원화 카드 결제와 전액 환불이다. 실결제, 웹훅, 부분 취소, 가상계좌는 포함하지 않는다.
+
+일반 Gradle 테스트는 외부 결제 없이 HTTP 요청과 응답을 검증한다. 브라우저 테스트 의존성을 설치한 뒤
+`node e2e/toss.cjs`로 SDK와 API를 대체한 리다이렉트 테스트를 실행한다. 외부 상점 시험은 3번 절차로 별도 확인한다.
+[결제창 연동 가이드](https://docs.tosspayments.com/guides/v2/payment-window/integration)와
+[결제 API 명세](https://docs.tosspayments.com/reference)를 참고한다.
+
+#### 모의 PG 테스트 토큰
 
 | paymentToken | 모의 PG 동작 | 결과 |
 |---|---|---|
