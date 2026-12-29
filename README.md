@@ -11,7 +11,47 @@
 - Kafka 4.3 (Docker, KRaft 단일 노드). 예매 이벤트 → 알림
 - Gradle 9 (Kotlin DSL)
 
-## 실행
+## Docker Compose로 실행
+
+앱, PostgreSQL 17, Redis 8, Kafka 4.3.1을 한 PC에서 실행한다. 브라우저만 쓰는 PC에는 Docker나 JDK를 설치할 필요가 없다.
+Docker 호스트에서 Linux 컨테이너를 지원하는 Docker Engine과 Compose v2를 준비한다.
+
+1. 저장소 루트에서 `.env.example`을 `.env`로 복사한다. Windows PowerShell에서는 `Copy-Item .env.example .env`를 사용한다.
+2. `DB_PASSWORD`에 이 환경 전용 비밀번호를 넣는다. 로그인 유지가 필요하면 `JWT_SECRET`에도 별도의 임의 문자열(32바이트 이상)을 넣는다.
+   `.env`는 Git과 이미지 빌드에서 제외한다. 기존 PC의 `config/`나 DB 파일은 자동으로 옮겨지지 않는다.
+3. 같은 PC에서만 사용할 때는 `BIND_IP=127.0.0.1`을 유지한다.
+   다른 PC에서 접속하려면 Docker 호스트의 사설 IPv4 주소를 넣는다. 예를 들어 호스트가 `192.168.0.55`라면
+   `BIND_IP=192.168.0.55`로 설정하고 같은 네트워크의 브라우저에서 `http://192.168.0.55:8090`으로 접속한다.
+   호스트 방화벽은 필요한 클라이언트에만 TCP `APP_PORT`를 허용한다. HTTP 개발 환경이므로 인터넷에 직접 공개하지 않는다.
+4. Docker 호스트에서 아래 명령을 실행한다. 최초 빌드는 Gradle과 의존성을 내려받는다.
+
+```sh
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+```
+
+앱만 호스트에 포트를 공개한다. 기본 주소는 http://127.0.0.1:8090 이고 상태 확인 경로는 `/actuator/health`다.
+DB와 Redis, Kafka가 준비된 후 앱이 시작되며 Flyway가 스키마와 샘플 공연을 생성한다.
+기본값은 대기열 끔, 모의 결제다. `.env`에서 `QUEUE_ENABLED`, `QUEUE_CAPACITY`, 토스 테스트 설정을 바꾼 뒤
+`docker compose up -d --wait`로 반영한다. DB 비밀번호는 볼륨 최초 생성 시 적용되므로 이후에는 DB 사용자 비밀번호도 함께 변경해야 한다.
+
+- 로그 확인은 `docker compose logs --tail 100 app`을 사용한다.
+- 중지는 `docker compose down`을 사용한다. PostgreSQL, Redis AOF, Kafka 데이터는 이름 있는 볼륨에 남는다.
+- 소스 변경 후에는 `docker compose up -d --build --wait`로 다시 빌드한다.
+
+### Docker 통합 테스트
+
+테스트는 별도 프로젝트 이름으로 실행한다. 동일한 소스에서 테스트용 이미지를 빌드하고
+독립된 볼륨과 네트워크의 PostgreSQL `ticketing_test`, Redis, Kafka를 사용한다. 앱 포트를 열지 않고 모의 PG로 실행한다.
+테스트가 실패해도 마지막 종료 명령을 실행한다. 보고서는 호스트의 `build/compose-reports/tests/test/index.html`에 남는다.
+
+```sh
+docker compose -p pennaticket-it --profile test run --build --rm tests
+docker compose -p pennaticket-it --profile test down
+```
+
+## Docker 없이 실행
 ### 1. 필요한 서버
 PostgreSQL, Redis, Kafka. 같은 PC(localhost)에 있으면 설정 없이 바로 뜬다. 다른 서버에 있으면 2번에서 주소를 지정한다.
 
