@@ -4,6 +4,9 @@ import org.springframework.http.HttpStatus;
 
 public enum ErrorCode {
 
+	QUEUE_REQUIRED(HttpStatus.TOO_MANY_REQUESTS, "대기열에서 입장한 뒤 예매해 주세요."),
+	QUEUE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "예매 대기열을 사용할 수 없습니다."),
+
 	DUPLICATE_EMAIL(HttpStatus.CONFLICT, "이미 가입된 이메일입니다."),
 	INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다."),
 	INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "로그인이 만료되었습니다. 다시 로그인해 주세요."),

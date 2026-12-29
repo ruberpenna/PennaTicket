@@ -34,6 +34,7 @@ public class NativeImageConfig {
 
 		@Override
 		public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
+			hints.resources().registerPattern("reservation-queue.lua");
 			hints.reflection()
 				.registerType(Long.class, MemberCategory.INVOKE_PUBLIC_METHODS)
 				.registerType(Jwt.class, MemberCategory.INVOKE_PUBLIC_METHODS)

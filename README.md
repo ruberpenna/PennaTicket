@@ -296,6 +296,36 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
   ```
 - 앱 서버 방화벽에서 8090 포트를 모니터링 서버에 열어야 한다.
 
+## Redis 예매 대기열
+
+기본값은 비활성이다. 모든 앱 인스턴스에서 `ticketing.reservation.queue.enabled=true`로 켜면
+로그인한 회원은 공연별로 입장한 뒤 좌석 예매를 한 번 시도할 수 있다. 결제와 취소에는 대기열을 적용하지 않는다.
+기존 k6의 hot, flow는 대기열을 끈 환경에서 실행한다.
+
+| 요청 | 동작 |
+|---|---|
+| `POST /api/reservations/queue/{performanceId}` | 참가. 재호출해도 기존 순번과 입장 기한 유지 |
+| `GET /api/reservations/queue/{performanceId}` | 내 상태 조회 및 대기 중 생존 시간 갱신 |
+| `DELETE /api/reservations/queue/{performanceId}` | 대기 또는 입장 포기, 204 |
+
+모든 요청에 로그인 때 받은 Bearer 토큰을 보낸다. 참가와 조회는 다음 형식으로 응답한다.
+
+```json
+{"status":"WAITING","position":3,"remainingMs":0}
+```
+
+- `WAITING`이면 5초마다 조회한다. position은 1부터 시작한다. 기본 1분(`heartbeat`) 동안 조회하지 않으면 순번이 사라진다.
+- `ADMITTED`이면 remainingMs 이내에 `POST /api/reservations`로 해당 공연의 좌석을 예매한다.
+  입장 기한은 기본 2분(`admission`)이다. 좌석 경합으로 409를 받아도 입장권을 사용했으므로 다시 참가한다.
+- `ABSENT`이면 유효한 대기나 입장이 없다. 예매 요청이 429 `QUEUE_REQUIRED`이면 상태를 조회하고 필요하면 다시 참가한다.
+  `DISABLED`이면 바로 예매할 수 있다. Redis 오류로 입장을 확인할 수 없으면 503을 반환한다.
+
+공연별 정원(`capacity`, 기본 100)은 입장한 회원과 처리 중인 예매를 합산한다. Redis Lua 스크립트가
+순번 발급, 만료 회수, 입장 및 사용을 원자적으로 처리한다. 예매 종료 시 자리를 반환하며 작업자가 중단되면
+점유 기한(`admission`) 후 회수한다. 이 값은 예매 처리 시간보다 길게 설정한다.
+별도 스케줄러 없이 요청이 들어올 때마다 만료된 대기자 정리와 입장을 각각 최대 256건 처리한다.
+Redis 데이터가 초기화되면 재참가해야 한다.
+
 ## k6 HTTP 부하 테스트
 
 전용 로컬 환경에서 실행한다. PostgreSQL에 `CREATE DATABASE ticketing_load_test OWNER ticketing;`으로 빈 DB를 만들고

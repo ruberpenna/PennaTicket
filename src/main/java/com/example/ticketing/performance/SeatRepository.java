@@ -11,6 +11,9 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface SeatRepository extends JpaRepository<Seat, Long> {
 
+	@Query("select s.performance.id from Seat s where s.id = :id")
+	Optional<Long> findPerformanceId(Long id);
+
 	List<Seat> findByPerformanceIdOrderBySectionAscIdAsc(Long performanceId);
 
 	/** SELECT ... FOR UPDATE: 같은 좌석을 동시에 잡으려는 트랜잭션은 줄을 서게 된다. */

@@ -40,14 +40,16 @@ public class ReservationService {
 	private final TicketingMetrics metrics;
 	private final Duration paymentTimeout;
 	private final Duration refundRetryDelay;
+	private final ReservationQueue queue;
 
 	/** SeatReserver 구현 빈 5개가 List로 주입된다 → 전략별 Map으로 정리 */
 	public ReservationService(ReservationRepository reservationRepository, List<SeatReserver> seatReservers,
 			@Value("${ticketing.reservation.lock-strategy:PESSIMISTIC}") LockStrategy defaultStrategy,
-			ApplicationEventPublisher events, TicketingMetrics metrics,
+			ApplicationEventPublisher events, TicketingMetrics metrics, ReservationQueue queue,
 			@Value("${ticketing.reservation.payment-timeout:10m}") Duration paymentTimeout,
 			@Value("${ticketing.reservation.refund-reconciliation.retry-delay:1m}") Duration refundRetryDelay) {
 		this.refundRetryDelay = refundRetryDelay;
+		this.queue = queue;
 		this.reservationRepository = reservationRepository;
 		this.seatReservers = seatReservers.stream()
 			.collect(Collectors.toUnmodifiableMap(SeatReserver::strategy, Function.identity()));
@@ -64,6 +66,10 @@ public class ReservationService {
 
 	/** 방식을 직접 골라서 예매 (동시성 비교 테스트용) */
 	public ReservationResult reserve(Long seatId, Long memberId, LockStrategy strategy) {
+		return queue.withAdmission(seatId, memberId, () -> reserveAdmitted(seatId, memberId, strategy));
+	}
+
+	private ReservationResult reserveAdmitted(Long seatId, Long memberId, LockStrategy strategy) {
 		long started = System.nanoTime();
 		ReservationResult result;
 		try {
