@@ -40,6 +40,26 @@ DB와 Redis, Kafka가 준비된 후 앱이 시작되며 Flyway가 스키마와 �
 - 중지는 `docker compose down`을 사용한다. PostgreSQL, Redis AOF, Kafka 데이터는 이름 있는 볼륨에 남는다.
 - 소스 변경 후에는 `docker compose up -d --build --wait`로 다시 빌드한다.
 
+### 기존 서버에 앱만 연결
+
+PostgreSQL, Redis, Kafka가 이미 실행 중이면 `compose.external.yaml`을 사용한다.
+별도 컨테이너나 데이터 볼륨을 생성하는 서비스는 앱 외에 없다. 호스트의 `.env`에서
+`BIND_IP`, `DB_HOST`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PASSWORD`,
+`KAFKA_BOOTSTRAP`(브로커 주소와 포트)을 지정한다. Docker Desktop 호스트에서 포트를 공개한 Redis는
+`host.docker.internal`로 접근할 수 있다. Kafka가 광고하는 브로커 주소도 컨테이너에서 접근 가능해야 한다.
+
+앱 기동 시 Flyway가 지정한 DB에 미적용 마이그레이션을 실행하고 Kafka 토픽을 준비한다.
+DB 대상과 백업을 먼저 확인한다. 기존 앱이 같은 DB를 쓰고 있다면 중복 실행에 주의한다.
+
+```sh
+docker compose -f compose.external.yaml config --quiet
+docker compose -f compose.external.yaml up -d --build --wait
+docker compose -f compose.external.yaml ps
+```
+
+종료할 때는 `docker compose -f compose.external.yaml down`을 사용한다.
+통합 테스트에는 아래 별도 프로젝트를 사용해 기존 서버의 데이터와 분리한다.
+
 ### Docker 통합 테스트
 
 테스트는 별도 프로젝트 이름으로 실행한다. 동일한 소스에서 테스트용 이미지를 빌드하고
