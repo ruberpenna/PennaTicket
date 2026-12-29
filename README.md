@@ -52,6 +52,37 @@ curl -X POST http://localhost:8090/api/reservations -H "Authorization: Bearer {a
 
 테스트: `./gradlew test` (`ticketing_test` DB 사용)
 
+### 브라우저에서 예매하기
+
+앱을 시작한 뒤 [Penna Ticket](http://localhost:8090/)을 연다. Spring Boot가 HTML, CSS, JavaScript와
+무대 일러스트를 직접 제공한다. 실행에 Node.js나 별도 프론트엔드 빌드는 필요 없다.
+
+1. **공연 목록**에서 공연을 고르고 등급별 잔여석과 가격을 확인한다. 좌석은 한 번에 하나씩 선택한다.
+2. **로그인**에서 가입하거나 로그인한 뒤 **예매하기**를 누른다. 대기열이 켜져 있으면 5초마다 순번을 확인한다.
+   대기 중에는 좌석이 확보되지 않는다. 입장 알림이 표시되면 좌석을 다시 확인하고 **예매하기**를 누른다.
+3. **내 예매**에서 **모의 결제**를 선택하면 기본 모의 PG의 `tok_success`로 결제를 요청한다.
+   **예매 취소**는 확인 후 진행된다. 환불 확인 중이거나 결제 응답이 늦으면 **새로고침**으로 상태를 확인한다.
+4. **알림**에서 최근 20건을 확인한다. 비동기로 처리되므로 예매 직후에는 표시가 늦을 수 있다.
+
+브라우저 탭의 `sessionStorage`에 토큰을 저장하고 인증이 만료되면 재발급한다. 공용 PC에서는 로그아웃한다.
+공연과 좌석 현황은 공개되며 내 예매와 알림에는 인증이 필요하다. 이 화면은 모의 PG 환경용이다.
+
+#### 브라우저 통합 테스트
+
+전용 DB `ticketing_load_test`와 로컬 Redis, Kafka, Microsoft Edge, Node.js 22를 준비한다.
+Flyway 기본 공연 1번에 빈 좌석이 있어야 한다. 테스트 계정과 취소 이력은 DB에 남는다.
+
+```bash
+./gradlew bootRun --args="--server.address=127.0.0.1 --server.port=28090 --spring.datasource.url=jdbc:postgresql://127.0.0.1:5432/ticketing_load_test --spring.http.serviceclient.payment.base-url=http://127.0.0.1:28090/mock-pg --ticketing.kafka.reservation-topic=reservation-ui --spring.kafka.consumer.group-id=ui-test --ticketing.reservation.queue.enabled=true --ticketing.reservation.queue.capacity=1"
+```
+
+다른 터미널에서 아래 명령을 실행한다. 위 설정에서 `queue.enabled=false`로 바꾸면 대기 없는 흐름도 검증한다.
+
+```bash
+npm install --prefix e2e --no-save --package-lock=false playwright-core@1.56.1
+node e2e/booking.cjs
+```
+
 ### 4. 회원가입, 로그인, 토큰
 1. `POST /api/auth/signup` `{ "email", "password"(8~64자), "name" }`
 2. `POST /api/auth/login` → `{ "accessToken": "eyJ...", "tokenType": "Bearer", "expiresIn": 1800, "refreshToken": "...", "refreshExpiresIn": 1209600 }`

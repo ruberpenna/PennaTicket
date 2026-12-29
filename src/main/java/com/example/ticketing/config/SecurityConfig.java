@@ -37,6 +37,7 @@ public class SecurityConfig {
 				.requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login", "/api/auth/refresh",
 						"/api/auth/logout").permitAll() // 재발급/로그아웃은 리프레시 토큰으로 확인한다
 				.requestMatchers(HttpMethod.GET, "/api/performances/**").permitAll()
+				.requestMatchers(HttpMethod.GET, "/", "/index.html", "/ui/**").permitAll()
 				.requestMatchers("/api/admin/**").hasRole("ADMIN")
 				.anyRequest().authenticated())
 			// Bearer 토큰 → JwtDecoder로 검증 → JwtAuthenticationConverter로 권한(ROLE_xxx) 변환

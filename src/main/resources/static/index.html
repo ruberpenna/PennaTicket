@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Penna Ticket · 공연 예매</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script type="module" src="/ui/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <a href="#book" class="logo" aria-label="Penna Ticket 홈">
+    <svg width="39" height="36" viewBox="0 0 39 36" aria-hidden="true"><g transform="rotate(-14 19 18)">
+      <path fill="#693ed8" d="M4 5h31v9a4 4 0 0 0 0 8v9H4v-9a4 4 0 0 0 0-8Z"/>
+      <path fill="white" d="M17 8q0 9 9 10-9 1-9 10-1-9-9-10 8-1 9-10"/>
+      <path stroke="white" stroke-dasharray="3 2" d="M28 6v24"/></g></svg>Penna<span>Ticket</span>
+  </a>
+  <nav><a href="#book">공연 예매</a><a href="#tickets">내 예매</a><a href="#alerts">알림</a></nav>
+  <button id="account" class="outline">로그인</button>
+</div></header>
+<main class="wrap">
+  <section id="book">
+    <div class="hero">
+      <button class="switch" id="choose">공연 목록 <span>⌄</span></button>
+      <div class="eyebrow">PENNA &nbsp; / &nbsp; LIVE STAGE</div>
+      <h1 id="title">공연을 불러오는 중</h1>
+      <div id="details"></div>
+    </div>
+    <div class="layout">
+      <article class="map">
+        <div class="row"><h2>좌석 선택</h2><small id="live" role="status">연결 중</small></div>
+        <div class="legend"><span>선택 가능</span><span>선택한 좌석</span><span>예매 불가</span></div>
+        <div class="stage">STAGE</div>
+        <div id="seats"></div>
+      </article>
+      <aside>
+        <h2>예매 정보</h2>
+        <div id="prices"></div>
+        <div class="tear"></div>
+        <div id="selection" aria-live="polite"></div>
+        <div id="queue" role="status"></div>
+        <button id="reserve" class="primary" disabled>예매하기</button>
+        <button id="leave" hidden>대기열 나가기</button>
+        <p class="hint">한 번에 한 좌석씩 예매할 수 있어요.</p>
+      </aside>
+    </div>
+  </section>
+  <section id="personal" hidden>
+    <div class="row"><h1 id="heading"></h1><button class="outline" id="reload">새로고침</button></div>
+    <div id="entries"></div>
+    <div id="pages"></div>
+  </section>
+  <noscript>예매하려면 JavaScript를 켜 주세요.</noscript>
+</main>
+<footer class="wrap">Penna Ticket &nbsp; · &nbsp; 모의 결제 환경</footer>
+<dialog id="dialog" aria-labelledby="modalTitle">
+  <div class="row"><h2 id="modalTitle"></h2><button aria-label="닫기" id="close">×</button></div>
+  <div id="modalBody"></div>
+  <p id="error" role="alert"></p>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

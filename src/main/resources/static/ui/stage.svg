@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 260" fill="none">
+  <defs>
+    <linearGradient id="night" x2="0" y2="1"><stop stop-color="#26184c"/><stop offset=".68" stop-color="#8252a6"/><stop offset="1" stop-color="#ef9191"/></linearGradient>
+    <linearGradient id="fade"><stop stop-color="#26184c"/><stop offset="1" stop-color="#26184c" stop-opacity="0"/></linearGradient>
+    <linearGradient id="moon" x2=".3" y2="1"><stop stop-color="#fff4ca"/><stop offset="1" stop-color="#ffae68"/></linearGradient>
+    <pattern id="stars" width="107" height="77" patternUnits="userSpaceOnUse">
+      <circle cx="45" cy="33" r="1.1" fill="#ffdcaa"/><circle cx="15" cy="10" r=".7" fill="white"/><circle cx="88" cy="65" r=".9" fill="white"/>
+    </pattern>
+    <path id="spark" fill="#ffdea2" d="M0-13Q1-1 8 0 1 1 0 13-1 1-8 0-1-1 0-13"/>
+    <path id="house" fill="#30204f" d="M0 0v-49l6-11h9v-12h6v12h12l6 11V0Z"/>
+    <pattern id="windows" width="12" height="18" patternUnits="userSpaceOnUse"><path d="M2 5v7" stroke="#e69773" stroke-width="3"/></pattern>
+  </defs>
+  <path fill="url(#night)" d="M0 0h700v260H0z"/>
+  <path fill="url(#stars)" d="M0 0h700v200H0z"/>
+  <circle cx="420" cy="147" r="107" fill="url(#moon)"/>
+  <g stroke="#ffcb93" stroke-opacity=".65"><circle cx="420" cy="147" r="118"/><circle cx="420" cy="147" r="123"/></g>
+  <use href="#spark" x="270" y="86"/><use href="#spark" x="549" y="45"/><use href="#spark" x="200" y="126"/>
+  <path d="M100 202q75-15 98-41 46 7 70-4l85 20 80-16 68 6 100-26 99 10v109H0Z" fill="#a35c91"/>
+  <path fill="#623979" d="M141 224v-31h55v-17h35v-9h24v24h65v-18h30v-14h23v18h27v11h62v-23h29v-16l28-12 38 7v32h84v84H141z"/>
+  <g transform="translate(413 191)" fill="#30204f">
+    <path d="M-39 0v-8h11v-33h7l5-19 5 19h21l6-19 5 19h7v33h11v8zM-13-41Q-12-66 0-69 12-66 13-41zM-5-68l5-17 5 17"/>
+    <path fill="#ffcd82" d="M-4-19v-8a4 4 0 0 1 8 0v8z"/>
+  </g>
+  <g><use href="#house" x="237" y="224"/><use href="#house" x="282" y="241"/><use href="#house" x="320" y="229"/><use href="#house" x="360" y="249"/><use href="#house" x="456" y="239"/><use href="#house" x="495" y="222"/><use href="#house" x="537" y="202"/></g>
+  <path fill="#30204f" d="M180 231l220-43 200-15v87H180z"/>
+  <path fill="url(#windows)" d="M241 180h30v42h-30zm51 16h22v40h-22zm39-14h22v31h-22zm169-6h26v41h-26zm-41 18h21v25h-21z"/>
+  <path fill="#1b1237" d="M70 260q216-73 303-39 109 37 239-71l88-15v125z"/>
+  <path fill="#402365" d="M482 0q96 31 131 121-45 36-57 139h144V0Z"/>
+  <path fill="#1b1237" d="M514 0q93 49 105 120-29 55-37 140h118V0Z"/>
+  <path stroke="#67428a" stroke-width="12" d="M560-12q86 81 75 145l-25 127m10-260q52 67 32 136l-4 124"/>
+  <path stroke="#f5be79" stroke-width="6" d="M609 117q43 23 91 5"/>
+  <path fill="url(#fade)" d="M0 0h270v260H0z"/>
+</svg>

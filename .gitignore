@@ -1,4 +1,5 @@
 HELP.md
+/e2e/node_modules/
 .gradle
 build/
 !gradle/wrapper/gradle-wrapper.jar
