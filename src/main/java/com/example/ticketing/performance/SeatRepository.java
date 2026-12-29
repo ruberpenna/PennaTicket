@@ -11,6 +11,15 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface SeatRepository extends JpaRepository<Seat, Long> {
 
+	record SeatState(Long performanceId, Long id, SeatStatus status) {
+	}
+
+	@Query("""
+			select s.performance.id, s.id, s.status from Seat s
+			 where s.performance.id in :ids order by s.performance.id, s.id
+			""")
+	List<SeatState> findStates(List<Long> ids);
+
 	@Query("select s.performance.id from Seat s where s.id = :id")
 	Optional<Long> findPerformanceId(Long id);
 

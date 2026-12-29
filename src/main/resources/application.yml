@@ -48,6 +48,9 @@ spring:
         read-timeout: 2s     # 외부 API는 반드시 타임아웃을 건다 (없으면 스레드가 무한정 기다림)
 
 ticketing:
+  seats:
+    stream:
+      interval: 1s
   jwt:
     # 32바이트 이상 임의 문자열. 저장소에 넣지 말고 환경 변수 JWT_SECRET으로 준다.
     # 비워 두면 기동할 때마다 임의 키가 만들어져 재시작 시 기존 토큰이 무효가 된다(개발용).

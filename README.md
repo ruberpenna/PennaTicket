@@ -296,6 +296,42 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
   ```
 - 앱 서버 방화벽에서 8090 포트를 모니터링 서버에 열어야 한다.
 
+## 실시간 좌석 현황 (SSE)
+
+`GET /api/performances/{performanceId}/seats/stream`은 로그인 없이 구독할 수 있다.
+없는 공연은 404로 응답한다. 좌석 번호, 구역, 가격은 기존 `GET /api/performances/{performanceId}/seats`에서
+가져오고, 상태는 좌석 ID를 기준으로 아래 이벤트에서 갱신한다.
+
+```bash
+curl -N -H "Accept: text/event-stream" http://localhost:8090/api/performances/1/seats/stream
+```
+
+- `snapshot`은 최초 연결과 재연결 때마다 전체 좌석 상태를 보낸다. 이전 상태를 교체한다.
+- `changes`는 직전 전송 이후 바뀐 좌석만 보낸다. 두 이벤트 모두
+  `[{"performanceId":1,"id":12,"status":"RESERVED"}]` 형식이다. 회원과 결제 정보는 보내지 않는다.
+- 상태는 `AVAILABLE` 또는 `RESERVED`다. 결제 대기와 결제 확정 모두 좌석을 점유한다.
+  화면 갱신과 예매 사이에 상태가 바뀔 수 있으므로 예매 API의 409 응답도 처리해야 한다.
+
+```js
+const stream = new EventSource('/api/performances/1/seats/stream');
+const seats = new Map();
+for (const type of ['snapshot', 'changes']) {
+  stream.addEventListener(type, event => {
+    if (type === 'snapshot') seats.clear();
+    for (const seat of JSON.parse(event.data)) seats.set(seat.id, seat.status);
+    console.log(seats);
+  });
+}
+// 화면을 떠날 때 stream.close() 호출
+```
+
+앱 인스턴스마다 구독자가 있는 공연의 좌석을 모아 한 쿼리로 조회한다.
+기본 조회 간격은 1초(`ticketing.seats.stream.interval`)다. 구독자가 없으면 조회하지 않는다.
+커밋된 최신 상태를 표시하므로 조회 사이의 일시적인 변경은 생략될 수 있다.
+느린 연결에는 전송 대기 중인 최신 상태 한 건만 유지한다.
+약 15초간 전송이 없으면 연결 유지 주석을 보낸다. 연결은 30분 후 만료되며
+브라우저의 EventSource는 3초 후 자동 재접속한다. 프록시에서는 응답 버퍼링을 끄고 읽기 제한 시간을 15초보다 길게 설정한다.
+
 ## Redis 예매 대기열
 
 기본값은 비활성이다. 모든 앱 인스턴스에서 `ticketing.reservation.queue.enabled=true`로 켜면
