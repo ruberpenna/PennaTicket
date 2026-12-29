@@ -45,6 +45,10 @@ public class Reservation {
 	/** PG에 승인을 요청한 시각. 값이 남아 있으면 결제 결과를 아직 모른다는 뜻 (PaymentReconciler가 확인한다). */
 	private LocalDateTime paymentRequestedAt;
 
+	private int paymentRetryCount;
+
+	private LocalDateTime paymentRetryAt;
+
 	private LocalDateTime refundRetryAt;
 
 	protected Reservation() {
@@ -81,10 +85,29 @@ public class Reservation {
 			throw new BusinessException(ErrorCode.RESERVATION_NOT_PAYABLE);
 		}
 		this.paymentRequestedAt = LocalDateTime.now();
+		resetPaymentRetry();
 	}
 
 	public void clearPaymentRequest() {
 		this.paymentRequestedAt = null;
+		resetPaymentRetry();
+	}
+
+	private void resetPaymentRetry() {
+		paymentRetryCount = 0;
+		paymentRetryAt = null;
+	}
+
+	/** 호출 전 다음 시각을 저장한다. 성공하면 지우고, 실패하거나 프로세스가 종료되면 그대로 재시도한다. */
+	LocalDateTime schedulePaymentRetry(LocalDateTime now) {
+		long minutes = Math.min(60, 1L << Math.min(paymentRetryCount, 6));
+		paymentRetryCount++;
+		paymentRetryAt = now.plusMinutes(minutes).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+		return paymentRetryAt;
+	}
+
+	boolean ownsPaymentRetry(LocalDateTime retryAt) {
+		return retryAt.equals(paymentRetryAt);
 	}
 
 	public boolean isPaidWith(String paymentKey) {

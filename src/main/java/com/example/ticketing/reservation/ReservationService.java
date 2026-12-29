@@ -174,11 +174,18 @@ public class ReservationService {
 		return PaymentResponse.from(reservation);
 	}
 
-	/** PG에 승인된 결제가 없다고 확인됐을 때. 확인하는 사이 새로 결제를 시도했으면(cutoff 이후) 그대로 둔다. */
+	/** 처리 직전에 한 건만 선점한다. 중간에 대사를 멈춰도 나머지는 바로 처리할 수 있다. */
 	@Transactional
-	public void clearPaymentRequest(Long reservationId, LocalDateTime cutoff) {
+	public Optional<LocalDateTime> claimPayment(Long id, LocalDateTime cutoff, LocalDateTime scanTime) {
+		return reservationRepository.lockDuePayment(id, cutoff, scanTime)
+			.map(r -> r.schedulePaymentRetry(LocalDateTime.now()));
+	}
+
+	/** PG 조회 중 새 결제 요청이나 다른 작업자의 재선점이 있었다면 그 작업의 표시를 보존한다. */
+	@Transactional
+	public void clearPaymentRequest(Long reservationId, LocalDateTime retryAt) {
 		reservationRepository.findByIdForUpdate(reservationId)
-			.filter(r -> r.getPaymentRequestedAt() != null && r.getPaymentRequestedAt().isBefore(cutoff))
+			.filter(r -> r.ownsPaymentRetry(retryAt))
 			.ifPresent(Reservation::clearPaymentRequest);
 	}
 

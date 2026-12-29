@@ -124,7 +124,10 @@ class PaymentReconciliationTest {
 	/** 계속 실패하는 주문이 남으면 다른 테스트의 대사에도 걸린다. */
 	@AfterEach
 	void 결과를_모르는_결제를_남기지_않는다() {
-		jdbc.update("update reservation set payment_requested_at = null where member_id = ?", memberId);
+		jdbc.update("""
+				update reservation set payment_requested_at = null, payment_retry_count = 0, payment_retry_at = null
+				 where member_id = ?
+				""", memberId);
 	}
 
 	@Test
@@ -278,7 +281,6 @@ class PaymentReconciliationTest {
 		payAndLoseResponse();
 
 		reconciler.reconcileRequestedBefore(CUTOFF);
-		reservationService.clearPaymentRequest(id, CUTOFF); // PG에 묻는 사이 새로 결제를 시도한 경우
 
 		assertThat(status(id)).isEqualTo(ReservationStatus.PENDING);
 		assertThat(requestedAt(id)).isNotNull();
@@ -302,12 +304,81 @@ class PaymentReconciliationTest {
 				unresolved("B3", 2));
 		payAndLoseResponse();
 		requestedLongAgo(id, 3);
-		PaymentReconciler sameReconciler = reconcilerWith(gateway);
-
-		sameReconciler.reconcileRequestedBefore(CUTOFF); // 앞의 3건이 연달아 실패해서 중단
-		sameReconciler.reconcileRequestedBefore(CUTOFF); // 멈춘 다음 주문부터 이어서
+		reconcilerWith(gateway).reconcileRequestedBefore(CUTOFF);
+		assertThat(gateway.asked).hasSize(3);
+		reconcilerWith(gateway).reconcileRequestedBefore(CUTOFF); // 새 인스턴스도 DB에 저장된 기한을 따른다
 
 		assertThat(status(id)).isEqualTo(ReservationStatus.CONFIRMED);
+	}
+
+	@Test
+	void 오래된_실패_백건이_재시도_가능해도_먼저_기다린_새_주문을_처리한다() {
+		Long[] broken = new Long[100];
+		for (int i = 0; i < broken.length; i++) {
+			broken[i] = unresolved("E" + i, 0);
+		}
+		jdbc.update("""
+				update reservation set payment_retry_count = 1, payment_retry_at = ?
+				 where member_id = ? and payment_requested_at is not null
+				""", LONG_AGO.plusMinutes(2), memberId);
+		requestedLongAgo(id, 1);
+		BrokenOrdersGateway gateway = new BrokenOrdersGateway(broken);
+		reconcilerWith(gateway).reconcileRequestedBefore(CUTOFF);
+		assertThat(gateway.asked.getFirst()).isEqualTo(Reservation.orderIdOf(id));
+		assertThat(requestedAt(id)).isNull();
+	}
+
+	@Test
+	void 조회_실패_간격은_한시간까지_늘어나고_복구되면_초기화된다() {
+		requestedLongAgo(id, 0);
+		BrokenOrdersGateway gateway = new BrokenOrdersGateway(id);
+		int attempts = 0;
+		for (int minutes : new int[] { 1, 2, 4, 8, 16, 32, 60, 60 }) {
+			LocalDateTime start = LocalDateTime.now().minusSeconds(1);
+			reconcilerWith(gateway).reconcileRequestedBefore(CUTOFF);
+			reconcilerWith(gateway).reconcileRequestedBefore(CUTOFF);
+			assertThat(gateway.asked).hasSize(++attempts);
+			assertThat(retryCount()).isEqualTo(attempts);
+			assertThat(retryAt()).isBetween(start.plusMinutes(minutes), LocalDateTime.now().plusMinutes(minutes));
+			jdbc.update("update reservation set payment_retry_at = ? where id = ?", LONG_AGO, id);
+		}
+		reconciler.reconcileRequestedBefore(CUTOFF);
+		assertThat(requestedAt(id)).isNull();
+		assertThat(retryCount()).isZero();
+		assertThat(retryAt()).isNull();
+	}
+
+	@Test
+	void 요청을_선점한_작업자가_중단되면_기한_후_다시_선점한다() {
+		requestedLongAgo(id, 0);
+		LocalDateTime now = LocalDateTime.now();
+		LocalDateTime first = reservationService.claimPayment(id, CUTOFF, now).orElseThrow();
+		assertThat(reservationService.claimPayment(id, CUTOFF, now)).isEmpty();
+		jdbc.update("update reservation set payment_retry_at = ? where id = ?", LONG_AGO, id);
+		LocalDateTime second = reservationService.claimPayment(id, CUTOFF, now).orElseThrow();
+		reservationService.clearPaymentRequest(id, first);
+		assertThat(retryAt()).isEqualTo(second);
+		reservationService.clearPaymentRequest(id, second);
+		assertThat(requestedAt(id)).isNull();
+	}
+
+	@Test
+	void 대사_중_다시_결제하면_이전_재시도를_지우고_새_요청을_보존한다() {
+		requestedLongAgo(id, 0);
+		LocalDateTime first = reservationService.claimPayment(id, CUTOFF, LocalDateTime.now()).orElseThrow();
+		reservationService.preparePayment(id, memberId);
+		reservationService.clearPaymentRequest(id, first);
+		assertThat(requestedAt(id)).isAfter(CUTOFF);
+		assertThat(retryCount()).isZero();
+		assertThat(retryAt()).isNull();
+	}
+
+	private int retryCount() {
+		return jdbc.queryForObject("select payment_retry_count from reservation where id = ?", Integer.class, id);
+	}
+
+	private LocalDateTime retryAt() {
+		return jdbc.queryForObject("select payment_retry_at from reservation where id = ?", LocalDateTime.class, id);
 	}
 
 	@Test

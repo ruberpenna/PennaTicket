@@ -67,12 +67,22 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
 	Optional<Reservation> lockOverdue(Long id, LocalDateTime cutoff);
 
 	/** 결제를 요청한 지 한참 됐는데 결과를 모르는 예매 (취소된 예매도 포함: 돈이 빠져나갔으면 환불해야 한다) */
-	@Query("""
-			select r.id from Reservation r
-			 where r.paymentRequestedAt < :cutoff
-			 order by r.paymentRequestedAt
-			""")
-	List<Long> findUnresolvedPaymentIds(LocalDateTime cutoff, Limit limit);
+	@Query(value = """
+			select id from reservation
+			 where payment_requested_at < :cutoff
+			   and coalesce(payment_retry_at, payment_requested_at) <= :now
+			 order by coalesce(payment_retry_at, payment_requested_at), id
+			 limit :batchSize
+			""", nativeQuery = true)
+	List<Long> findUnresolvedPaymentIds(LocalDateTime cutoff, LocalDateTime now, int batchSize);
+
+	@Query(value = """
+			select * from reservation
+			 where id = :id and payment_requested_at < :cutoff
+			   and coalesce(payment_retry_at, payment_requested_at) <= :now
+			   for update skip locked
+			""", nativeQuery = true)
+	Optional<Reservation> lockDuePayment(Long id, LocalDateTime cutoff, LocalDateTime now);
 
 	@Query("""
 			select r.id from Reservation r

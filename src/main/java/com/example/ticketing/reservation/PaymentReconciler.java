@@ -2,8 +2,6 @@ package com.example.ticketing.reservation;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -12,7 +10,6 @@ import com.example.ticketing.payment.PaymentGateway;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
@@ -44,12 +41,6 @@ public class PaymentReconciler {
 	private final PaymentGateway paymentGateway;
 	private final Duration grace;
 
-	/**
-	 * PG 통신 실패로 멈춘 예매. 다음 주기는 그다음 것부터 시작한다.
-	 * 늘 가장 오래된 것부터 하면, 계속 실패하는 몇 건이 뒤의 결제를 영영 가로막는다.
-	 */
-	private volatile Long stoppedAt;
-
 	/** @param grace 지금 진행 중인 결제를 건드리지 않도록 기다리는 시간. PG 호출이 재시도까지 끝나는 시간보다 길어야 한다. */
 	public PaymentReconciler(ReservationRepository reservationRepository, ReservationService reservationService,
 			ReservationPaymentService reservationPaymentService, PaymentGateway paymentGateway,
@@ -66,33 +57,34 @@ public class PaymentReconciler {
 	}
 
 	void reconcileRequestedBefore(LocalDateTime cutoff) {
-		List<Long> ids = new ArrayList<>(
-				reservationRepository.findUnresolvedPaymentIds(cutoff, Limit.of(BATCH_SIZE)));
-		Collections.rotate(ids, -(ids.indexOf(stoppedAt) + 1)); // 멈춘 다음 것을 맨 앞으로. 멈춘 적이 없으면 그대로
-		stoppedAt = null;
+		LocalDateTime scanTime = LocalDateTime.now();
+		List<Long> ids = reservationRepository.findUnresolvedPaymentIds(cutoff, scanTime, BATCH_SIZE);
 
 		int failuresInARow = 0;
 		for (Long id : ids) {
 			try {
-				reconcile(id, cutoff);
+				Optional<LocalDateTime> retryAt = reservationService.claimPayment(id, cutoff, scanTime);
+				if (retryAt.isEmpty()) {
+					continue;
+				}
+				reconcile(id, retryAt.get());
 				failuresInARow = 0;
 			}
 			catch (ResourceAccessException | HttpServerErrorException e) {
-				// 결과를 모른다는 표시는 DB에 그대로 남아 있어서 다음 주기에 다시 확인한다
-				log.warn("결제 대사 실패: PG 통신 실패 reservationId={} → 다음 주기에 재시도 ({})", id, e.getMessage());
+				log.warn("결제 대사 실패: PG 통신 실패 reservationId={} ({})", id, e.getMessage());
 				if (++failuresInARow == MAX_FAILURES_IN_A_ROW) {
 					log.warn("PG 통신이 {}번 연달아 실패해서 이번 결제 대사는 중단", failuresInARow);
-					stoppedAt = id;
 					return;
 				}
 			}
 			catch (RuntimeException e) {
-				log.error("결제 대사 실패 reservationId={} → 다음 주기에 재시도", id, e);
+				failuresInARow = 0;
+				log.error("결제 대사 실패 reservationId={}", id, e);
 			}
 		}
 	}
 
-	private void reconcile(Long id, LocalDateTime cutoff) {
+	private void reconcile(Long id, LocalDateTime retryAt) {
 		Optional<PaymentStatusResponse> payment = paymentGateway.find(Reservation.orderIdOf(id));
 		if (payment.isPresent() && payment.get().isApproved()) {
 			boolean confirmed = reservationPaymentService.confirmOrRefund(id, payment.get().paymentKey()).isPresent();
@@ -101,7 +93,7 @@ public class PaymentReconciler {
 				return; // 확정하면서 표시도 지워졌다
 			}
 		}
-		reservationService.clearPaymentRequest(id, cutoff);
+		reservationService.clearPaymentRequest(id, retryAt);
 	}
 
 }
