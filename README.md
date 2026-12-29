@@ -283,6 +283,19 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
 - 앱 서버 방화벽에서 8090 포트를 모니터링 서버에 열어야 한다.
 
 ## 좌석 동시 예매 제어 5가지 비교
+Flyway V11의 PostgreSQL 부분 유니크 인덱스 `uk_active_reservation_seat`는 좌석마다 취소되지 않은 예매를 한 건만 허용한다.
+`PENDING`, `CONFIRMED`, `REFUND_PENDING` 모두 좌석을 점유한다. `CANCELLED` 이력은 보존한 채 재예매할 수 있다.
+다섯 전략 모두 이 인덱스의 중복 오류만 좌석 선점 실패(HTTP 409)로 처리한다. 다른 무결성 오류는 그대로 전달한다.
+
+기존 DB에서 다음 쿼리가 행을 반환하면 V11 적용이 실패한다. 예매·결제 내역을 확인해 중복을 먼저 해소해야 한다.
+마이그레이션은 기존 예매를 자동으로 취소하거나 삭제하지 않는다.
+
+```sql
+select seat_id, count(*) from reservation
+where status <> 'CANCELLED'
+group by seat_id having count(*) > 1;
+```
+
 `ticketing.reservation.lock-strategy`로 고른다 (기본 `PESSIMISTIC`). 구현은 [reservation/lock](src/main/java/com/example/ticketing/reservation/lock) 패키지.
 
 | 방식 | 원리 | 기다리는 곳 |
@@ -293,7 +306,7 @@ GRAFANA_ADMIN_PASSWORD=원하는비밀번호 docker compose up -d
 | `ADVISORY_LOCK` | PostgreSQL `pg_advisory_xact_lock(1, 좌석id)` | DB 락 (커넥션 점유) |
 | `REDIS_LOCK` | Redis `SET NX PX` + Lua 해제, 못 잡으면 즉시 거절 | 안 기다림 (DB 커넥션 안 씀) |
 
-`LockStrategyBenchmarkTest` 결과 (동시 300명, 커넥션 풀 10, 실행마다 수치는 조금씩 다름):
+V11 적용 전 `LockStrategyBenchmarkTest` 결과 (동시 300명, 커넥션 풀 10, 실행마다 수치는 조금씩 다름):
 
 | 방식 | A: 300명 → 좌석 1개 | B: 300명 → 각자 다른 좌석 |
 |---|---|---|

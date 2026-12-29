@@ -19,8 +19,11 @@ import com.example.ticketing.reservation.ReservationDtos.PaymentResponse;
 import com.example.ticketing.reservation.ReservationDtos.PaymentTarget;
 import com.example.ticketing.reservation.lock.LockStrategy;
 import com.example.ticketing.reservation.lock.SeatReserver;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.PSQLState;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -62,7 +65,20 @@ public class ReservationService {
 	/** 방식을 직접 골라서 예매 (동시성 비교 테스트용) */
 	public ReservationResult reserve(Long seatId, Long memberId, LockStrategy strategy) {
 		long started = System.nanoTime();
-		ReservationResult result = seatReservers.get(strategy).reserve(seatId, memberId);
+		ReservationResult result;
+		try {
+			result = seatReservers.get(strategy).reserve(seatId, memberId);
+		}
+		catch (DataIntegrityViolationException e) {
+			// IDENTITY INSERT가 좌석 버전 검사보다 먼저 충돌할 수 있다. 전략의 트랜잭션이 롤백된 뒤 처리한다.
+			if (!(e.getMostSpecificCause() instanceof PSQLException pg)
+					|| !PSQLState.UNIQUE_VIOLATION.getState().equals(pg.getSQLState())
+					|| pg.getServerErrorMessage() == null
+					|| !"uk_active_reservation_seat".equals(pg.getServerErrorMessage().getConstraint())) {
+				throw e;
+			}
+			result = new ReservationResult.Rejected(seatId, ErrorCode.SEAT_NOT_AVAILABLE.message());
+		}
 		metrics.reservation(strategy.name(), result instanceof ReservationResult.Reserved,
 				Duration.ofNanos(System.nanoTime() - started));
 		return result;
