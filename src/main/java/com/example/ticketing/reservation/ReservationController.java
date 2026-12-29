@@ -43,14 +43,14 @@ public class ReservationController {
 		this.reservationPaymentService = reservationPaymentService;
 	}
 
-	public record ReserveRequest(@NotNull Long seatId) {
+	public record ReserveRequest(@NotNull Long seatId, Long performanceId) {
 	}
 
 	@Operation(summary = "좌석 예매", description = "좌석을 잡아 두고 PENDING 상태로 만든다. 결제해야 CONFIRMED가 된다.")
 	@PostMapping
 	ResponseEntity<?> reserve(@CurrentMemberId Long memberId, @Valid @RequestBody ReserveRequest request) {
 		// switch 패턴 매칭 + record 분해: sealed라서 default가 필요 없다
-		return switch (reservationService.reserve(request.seatId(), memberId)) {
+		return switch (reservationService.reserveForShow(request.seatId(), memberId, request.performanceId())) {
 			case Reserved reserved -> ResponseEntity
 				.created(URI.create("/api/reservations/" + reserved.reservationId()))
 				.body(reserved);

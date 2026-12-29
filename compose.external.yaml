@@ -20,11 +20,12 @@ services:
       TOSS_CLIENT_KEY: ${TOSS_CLIENT_KEY:-}
       TOSS_SECRET_KEY: ${TOSS_SECRET_KEY:-}
       TZ: Asia/Seoul
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
       LOGGING_LEVEL_ORG_HIBERNATE_SQL: WARN
     ports:
       - "${BIND_IP:-127.0.0.1}:${APP_PORT:-8090}:8090"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/actuator/health"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8090/actuator/health/readiness && curl -fsS http://127.0.0.1:8090/actuator/health"]
       start_period: 60s
       interval: 10s
       timeout: 5s

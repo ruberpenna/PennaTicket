@@ -29,7 +29,7 @@ public class SecurityConfig {
 			.csrf(csrf -> csrf.disable()) // 쿠키 세션을 안 쓰므로 CSRF 대상이 아니다
 			.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 			.authorizeHttpRequests(auth -> auth
-				.requestMatchers("/actuator/health", "/actuator/info").permitAll()
+				.requestMatchers("/actuator/health", "/actuator/health/readiness", "/actuator/info").permitAll()
 				// Prometheus는 토큰 없이 주기적으로 긁어 간다 → 로그인 대신 "허용된 IP에서 온 요청만" 통과
 				.requestMatchers("/actuator/prometheus").access(fromIps(monitoringIps))
 				.requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()

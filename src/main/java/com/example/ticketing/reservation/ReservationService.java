@@ -67,6 +67,11 @@ public class ReservationService {
 		return reserve(seatId, memberId, defaultStrategy);
 	}
 
+	public ReservationResult reserveForShow(Long seatId, Long memberId, Long performanceId) {
+		return queue.withAdmission(seatId, memberId, performanceId,
+				() -> reserveAdmitted(seatId, memberId, defaultStrategy));
+	}
+
 	/** 방식을 직접 골라서 예매 (동시성 비교 테스트용) */
 	public ReservationResult reserve(Long seatId, Long memberId, LockStrategy strategy) {
 		return queue.withAdmission(seatId, memberId, () -> reserveAdmitted(seatId, memberId, strategy));

@@ -288,7 +288,7 @@ $('reserve').onclick = () => {
     if (seat !== selected) return notify('다른 좌석을 선택해 주세요.');
     resetQueue();
     try {
-      await api('/reservations','POST',{ seatId:seat.id });
+      await api('/reservations','POST',{ seatId:seat.id, performanceId:show.id });
       selected = null;
       if (view() === 'tickets') await personal(0);
       else location.hash = 'tickets';
