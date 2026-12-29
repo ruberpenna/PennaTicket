@@ -58,7 +58,7 @@ class ScheduledJobsTest {
 	}
 
 	static ReservationExpirer reservationExpirer() {
-		return new ReservationExpirer(null, null, null) {
+		return new ReservationExpirer(null, null, null, 100, 10, Duration.ofSeconds(20)) {
 			@Override
 			public int cancelOverdue() {
 				EXPIRY.run();

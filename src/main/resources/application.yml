@@ -72,7 +72,10 @@ ticketing:
     payment-timeout: 10m   # 이 시간 안에 결제하지 않으면 예매를 취소하고 좌석을 돌려준다
     expiry:
       enabled: true
-      interval: 30s        # 이 주기로 확인하므로 실제 취소는 최대 30초쯤 늦을 수 있다
+      interval: 30s        # 이전 실행 종료 후 다음 실행까지 대기
+      batch-size: 100
+      max-batches: 10
+      max-run-time: 20s    # 진행 중인 DB 작업은 중단하지 않는다
     refund-reconciliation:
       enabled: true
       interval: 30s

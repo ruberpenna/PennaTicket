@@ -35,18 +35,22 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
 	@Query("select r from Reservation r where r.id = :id")
 	Optional<Reservation> findByIdForUpdate(Long id);
 
-	/**
-	 * 결제 시간이 지난 예매의 id (부분 인덱스 idx_reservation_pending을 탄다).
-	 * 결제 결과를 모르는 예매는 뺀다: PG에서 승인됐을 수 있으니 대사가 끝난 뒤에 판단한다.
-	 */
+	interface ExpiryCandidate {
+		Long getId();
+
+		LocalDateTime getReservedAt();
+	}
+
+	/** 처리할 때마다 대상이 줄어들므로 OFFSET 대신 직전 배치의 마지막 (예매 시각, id) 이후를 읽는다. */
 	@Query("""
-			select r.id from Reservation r
+			select r.id as id, r.reservedAt as reservedAt from Reservation r
 			 where r.status = com.example.ticketing.reservation.ReservationStatus.PENDING
 			   and r.reservedAt < :cutoff
 			   and r.paymentRequestedAt is null
-			 order by r.reservedAt
+			   and (:afterId = 0 or (r.reservedAt, r.id) > (:afterTime, :afterId))
+			 order by r.reservedAt, r.id
 			""")
-	List<Long> findOverdueIds(LocalDateTime cutoff, Limit limit);
+	List<ExpiryCandidate> findOverdue(LocalDateTime cutoff, LocalDateTime afterTime, long afterId, Limit limit);
 
 	/**
 	 * 아직도 결제 대기면 잠그고 가져온다. 그 사이 결제/취소됐거나, 지금 누가 처리 중(SKIP LOCKED)이면 비어 있다.

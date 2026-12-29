@@ -3,12 +3,14 @@ package com.example.ticketing.reservation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.IntStream;
 
 import com.example.ticketing.TestMembers;
 import com.example.ticketing.common.BusinessException;
@@ -27,6 +29,7 @@ import com.example.ticketing.performance.SeatGrade;
 import com.example.ticketing.performance.SeatRepository;
 import com.example.ticketing.performance.SeatStatus;
 import com.example.ticketing.reservation.ReservationResult.Reserved;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -86,6 +89,72 @@ class ReservationExpiryTest {
 		performance = performanceRepository
 			.save(new Performance("자동취소 테스트", "테스트홀", LocalDateTime.now().plusDays(3)));
 		memberId = TestMembers.create(memberRepository);
+	}
+
+	@Test
+	void 같은_시각의_예매_101건을_한_주기에_빠짐없이_처리한다() {
+		var ids = IntStream.rangeClosed(1, 101).mapToObj(i -> reserveAt("B" + i, LONG_AGO)).toList();
+		assertThat(expirer.cancelReservedBefore(CUTOFF)).isEqualTo(101);
+		assertThat(expirer.cancelReservedBefore(CUTOFF)).isZero();
+		assertThat(jdbc.queryForObject("""
+				select count(*) from reservation r join seat s on s.id = r.seat_id
+				where r.member_id = ? and r.status = 'CANCELLED' and s.status = 'AVAILABLE'
+				""", Integer.class, memberId)).isEqualTo(ids.size());
+		assertThat(jdbc.queryForObject("""
+				select count(*) from outbox_event e join reservation r on r.id = e.aggregate_id
+				where r.member_id = ? and e.aggregate_type = 'Reservation' and e.event_type = 'Cancelled'
+				""", Integer.class, memberId)).isEqualTo(ids.size());
+	}
+
+	@Test
+	void 최대_배치에_도달하면_멈추고_다음_실행에서_나머지를_처리한다() {
+		var limited = new ReservationExpirer(reservationRepository, reservationService, Duration.ofMinutes(10),
+				2, 2, Duration.ofSeconds(20));
+		Long newest = reserveAt("5", LONG_AGO.plusSeconds(1));
+		for (int i = 1; i <= 4; i++) {
+			reserveAt(String.valueOf(i), LONG_AGO);
+		}
+		assertThat(limited.cancelReservedBefore(CUTOFF)).isEqualTo(4);
+		assertThat(status(newest)).isEqualTo(ReservationStatus.PENDING);
+		assertThat(limited.cancelReservedBefore(CUTOFF)).isOne();
+		assertThat(status(newest)).isEqualTo(ReservationStatus.CANCELLED);
+	}
+
+	@Test
+	void 실행_시간을_넘기면_배치_도중에도_다음_건은_시작하지_않는다() {
+		Long first = reserveAt("1", LONG_AGO);
+		Long second = reserveAt("2", LONG_AGO);
+		var limited = new ReservationExpirer(reservationRepository, reservationService, Duration.ofMinutes(10),
+				2, 2, Duration.ofSeconds(1));
+		assertThat(limited.cancelReservedBefore(CUTOFF,
+				() -> status(first) == ReservationStatus.CANCELLED ? Duration.ofSeconds(1).toNanos() : 0L)).isOne();
+		assertThat(status(second)).isEqualTo(ReservationStatus.PENDING);
+		assertThat(expirer.cancelReservedBefore(CUTOFF)).isOne();
+	}
+
+	@Test
+	void 첫_배치_전체가_잠겨도_다음_배치를_처리하고_잠금_해제_뒤_재시도한다() throws Exception {
+		var limited = new ReservationExpirer(reservationRepository, reservationService, Duration.ofMinutes(10),
+				1, 2, Duration.ofSeconds(20));
+		Long locked = reserveAt("1", LONG_AGO);
+		Long next = reserveAt("2", LONG_AGO);
+		try (var connection = jdbc.getDataSource().getConnection()) {
+			connection.setAutoCommit(false);
+			try (var statement = connection.prepareStatement("select id from reservation where id = ? for update")) {
+				statement.setLong(1, locked);
+				try (var rows = statement.executeQuery()) {
+					assertThat(rows.next()).isTrue();
+				}
+				assertThat(limited.cancelReservedBefore(CUTOFF)).isOne();
+				assertThat(status(locked)).isEqualTo(ReservationStatus.PENDING);
+				assertThat(status(next)).isEqualTo(ReservationStatus.CANCELLED);
+			}
+			finally {
+				connection.rollback();
+			}
+		}
+		assertThat(limited.cancelReservedBefore(CUTOFF)).isOne();
+		assertThat(seatStatus(locked)).isEqualTo(SeatStatus.AVAILABLE);
 	}
 
 	@Test
@@ -182,6 +251,16 @@ class ReservationExpiryTest {
 			assertThat(events).extracting(OutboxEvent::getEventType)
 				.containsExactly(confirmed ? "Confirmed" : "Cancelled");
 		}
+	}
+
+	/** 다음 테스트가 릴레이를 실행할 때 이 테스트의 대량 취소 알림까지 전송하지 않도록 격리한다. */
+	@AfterEach
+	void 이번_테스트_회원의_미발행_이벤트만_정리한다() {
+		jdbc.update("""
+				delete from outbox_event e using reservation r
+				where e.aggregate_type = 'Reservation' and e.aggregate_id = r.id
+				  and r.member_id = ? and e.published_at is null
+				""", memberId);
 	}
 
 	private Long reserveAt(String seatNumber, LocalDateTime reservedAt) {
