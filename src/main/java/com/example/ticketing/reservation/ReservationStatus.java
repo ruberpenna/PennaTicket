@@ -8,6 +8,9 @@ public enum ReservationStatus {
 	/** 결제까지 끝난 예매 */
 	CONFIRMED,
 
+	/** 환불 요청을 저장했고, PG의 취소 확인을 기다린다. 좌석은 계속 점유한다. */
+	REFUND_PENDING,
+
 	CANCELLED
 
 }

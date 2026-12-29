@@ -72,28 +72,29 @@ public class ReservationPaymentService {
 		}
 	}
 
-	/** 결제된 예매면 PG 환불이 성공한 뒤에만 DB를 취소 상태로 바꾼다. */
-	public void cancel(Long reservationId, Long memberId) {
+	/** true는 취소 완료, false는 DB에 환불 요청을 저장하고 대사로 넘긴 경우다. */
+	public boolean cancel(Long reservationId, Long memberId) {
 		boolean cancelled;
 		do {
 			String paymentKey = reservationService.findPaymentKeyToRefund(reservationId, memberId);
 			if (paymentKey != null) {
-				refund(paymentKey);
+				if (!reservationService.beginRefund(reservationId, memberId)) {
+					return false;
+				}
+				try {
+					paymentGateway.cancel(paymentKey);
+				}
+				catch (RuntimeException e) {
+					log.warn("환불 결과 미확인, 대사에서 재확인 reservationId={}", reservationId, e);
+					return false;
+				}
 			}
 			// false = 위에서 확인한 뒤 결제가 확정됐다 → 다시 확인해서 환불부터 한다.
 			// 결제 키는 한 번 정해지면 바뀌지 않으므로 많아야 두 번 돈다.
 			cancelled = reservationService.cancel(reservationId, memberId, paymentKey);
 		}
 		while (!cancelled);
-	}
-
-	private void refund(String paymentKey) {
-		try {
-			paymentGateway.cancel(paymentKey);
-		}
-		catch (RuntimeException e) {
-			throw toBusinessException(e);
-		}
+		return true;
 	}
 
 	/** 4xx = PG가 거절(재시도해도 같음), 그 외(타임아웃, 5xx, 연결 실패) = 통신 장애 */

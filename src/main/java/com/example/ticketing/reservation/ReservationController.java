@@ -78,11 +78,11 @@ public class ReservationController {
 		return reservationPaymentService.pay(reservationId, memberId, request.paymentToken());
 	}
 
-	@Operation(summary = "예매 취소", description = "본인 예매만 취소할 수 있다. 결제된 예매는 PG 환불 후 취소된다.")
+	@Operation(summary = "예매 취소", description = "취소 완료 시 204, 환불 확인 대기 시 202. 내 예매 목록에서 상태를 확인한다.")
 	@DeleteMapping("/{reservationId}")
 	ResponseEntity<Void> cancel(@CurrentMemberId Long memberId, @PathVariable Long reservationId) {
-		reservationPaymentService.cancel(reservationId, memberId);
-		return ResponseEntity.noContent().build();
+		return reservationPaymentService.cancel(reservationId, memberId)
+				? ResponseEntity.noContent().build() : ResponseEntity.accepted().build();
 	}
 
 }

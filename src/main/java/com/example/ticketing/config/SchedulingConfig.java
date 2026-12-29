@@ -15,8 +15,8 @@ import org.springframework.scheduling.TaskScheduler;
 @Configuration(proxyBeanMethods = false)
 public class SchedulingConfig {
 
-	/** Outbox 릴레이, 예매 자동 취소, 결제 대사. 주기 작업을 추가하면 함께 늘린다. */
-	private static final int JOB_COUNT = 3;
+	/** Outbox 릴레이, 예매 자동 취소, 결제 대사, 환불 대사 */
+	private static final int JOB_COUNT = 4;
 
 	/**
 	 * 반환 타입을 ThreadPoolTaskScheduler로 적으면 안 된다. 그 타입은 Executor이기도 해서, Spring Boot가

@@ -70,6 +70,20 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
 			""")
 	List<Long> findUnresolvedPaymentIds(LocalDateTime cutoff, Limit limit);
 
+	@Query("""
+			select r.id from Reservation r
+			 where r.refundRetryAt <= :now
+			 order by r.refundRetryAt, r.id
+			""")
+	List<Long> findDueRefundIds(LocalDateTime now, Limit limit);
+
+	@Query(value = """
+			select * from reservation
+			 where id = :id and status = 'REFUND_PENDING' and refund_retry_at <= :now
+			   for update skip locked
+			""", nativeQuery = true)
+	Optional<Reservation> lockDueRefund(Long id, LocalDateTime now);
+
 	/**
 	 * JPQL + join fetch: 예매, 좌석, 공연을 조인 한 번으로 가져온다(N+1 해결).
 	 * fetch join이 들어간 쿼리는 count 쿼리를 자동으로 못 만들어서 countQuery를 따로 적는다.
@@ -95,7 +109,7 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
 			  from reservation r
 			  join seat s on s.id = r.seat_id
 			 where s.performance_id = :performanceId
-			   and r.status = 'CONFIRMED'
+			   and r.status in ('CONFIRMED', 'REFUND_PENDING')
 			 group by s.grade
 			 order by amount desc
 			""", nativeQuery = true)

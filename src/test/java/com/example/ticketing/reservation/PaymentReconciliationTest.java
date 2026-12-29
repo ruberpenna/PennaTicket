@@ -18,6 +18,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -49,6 +50,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
 
 /**
  * 결제 결과를 모르는 상황(타임아웃)과 결제/취소가 겹치는 상황에서 우리 DB와 PG가 어긋나지 않는지 확인한다.
@@ -123,6 +125,97 @@ class PaymentReconciliationTest {
 	@AfterEach
 	void 결과를_모르는_결제를_남기지_않는다() {
 		jdbc.update("update reservation set payment_requested_at = null where member_id = ?", memberId);
+	}
+
+	@Test
+	void 환불_요청_커밋_뒤_PG_호출_전에_중단되면_대사가_환불한다() {
+		paymentService.pay(id, memberId, "tok_success");
+		assertThat(reservationService.beginRefund(id, memberId)).isTrue();
+		assertThat(paymentService.cancel(id, memberId)).isFalse();
+		assertThat(pgStatus(id)).isEqualTo("APPROVED");
+		assertThat(status(id)).isEqualTo(ReservationStatus.REFUND_PENDING);
+		assertThat(seatStatus(id)).isEqualTo(SeatStatus.RESERVED);
+		assertThat(reservationService.claimRefund(id)).isEmpty();
+
+		makeRefundDue();
+		reconcileRefund(paymentGateway);
+		assertRefundCompleted();
+	}
+
+	@Test
+	void 환불_성공_응답을_잃으면_대사는_PG를_다시_취소하지_않는다() {
+		paymentService.pay(id, memberId, "tok_success");
+		AtomicInteger calls = new AtomicInteger();
+		PaymentGateway lostResponse = new PaymentGateway(null) {
+			@Override
+			public void cancel(String key) {
+				calls.incrementAndGet();
+				paymentGateway.cancel(key);
+				throw new ResourceAccessException("환불 응답 유실");
+			}
+
+			@Override
+			public Optional<PaymentStatusResponse> find(String orderId) {
+				return paymentGateway.find(orderId);
+			}
+		};
+		var service = new ReservationPaymentService(reservationService, lostResponse, null);
+		var controller = new ReservationController(reservationService, service);
+		assertThat(controller.cancel(memberId, id).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+		assertThat(pgStatus(id)).isEqualTo("CANCELLED");
+		assertThat(status(id)).isEqualTo(ReservationStatus.REFUND_PENDING);
+		assertThat(seatStatus(id)).isEqualTo(SeatStatus.RESERVED);
+
+		makeRefundDue();
+		reconcileRefund(lostResponse);
+		assertThat(calls.get()).isOne();
+		assertRefundCompleted();
+	}
+
+	@Test
+	void 환불_조회_장애가_나면_좌석을_유지하고_다음_대사에서_복구한다() {
+		paymentService.pay(id, memberId, "tok_success");
+		reservationService.beginRefund(id, memberId);
+		makeRefundDue();
+		reconcileRefund(new BrokenOrdersGateway(id));
+		assertThat(status(id)).isEqualTo(ReservationStatus.REFUND_PENDING);
+		assertThat(seatStatus(id)).isEqualTo(SeatStatus.RESERVED);
+		assertThat(reservationService.claimRefund(id)).isEmpty();
+		makeRefundDue();
+		reconcileRefund(paymentGateway);
+		assertRefundCompleted();
+	}
+
+	@Test
+	void 두_대사와_늦은_환불_응답이_겹쳐도_취소_이벤트는_한번만_기록된다() throws Exception {
+		String key = paymentService.pay(id, memberId, "tok_success").paymentKey();
+		reservationService.beginRefund(id, memberId);
+		makeRefundDue();
+		Callable<Void> worker = () -> {
+			reconcileRefund(paymentGateway);
+			return null;
+		};
+		race(worker, worker);
+		assertRefundCompleted();
+		assertThat(reservationService.cancel(id, memberId, key)).isTrue();
+		assertRefundCompleted();
+	}
+
+	private void makeRefundDue() {
+		jdbc.update("update reservation set refund_retry_at = ? where id = ?", LONG_AGO, id);
+	}
+
+	private void reconcileRefund(PaymentGateway gateway) {
+		new RefundReconciler(reservationRepository, reservationService, gateway).reconcileDueBefore(CUTOFF);
+	}
+
+	private void assertRefundCompleted() {
+		assertThat(pgStatus(id)).isEqualTo("CANCELLED");
+		assertThat(status(id)).isEqualTo(ReservationStatus.CANCELLED);
+		assertThat(seatStatus(id)).isEqualTo(SeatStatus.AVAILABLE);
+		assertThat(outboxEventRepository.findByAggregateTypeAndAggregateIdOrderById("Reservation", id))
+			.extracting(OutboxEvent::getEventType)
+			.containsExactly("Confirmed", "Cancelled");
 	}
 
 	@Test

@@ -3,7 +3,6 @@ package com.example.ticketing.mockpg;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -14,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,16 +57,15 @@ public class MockPgController {
 	public record ErrorResponse(String code, String message) {
 	}
 
-	/** 멱등성 키(= 주문 번호)별 승인 결과. 같은 키로 다시 오면 새로 결제하지 않고 같은 결과를 돌려준다. */
-	private final Map<String, ApproveResponse> approved = new ConcurrentHashMap<>();
-
-	private final Set<String> cancelledKeys = ConcurrentHashMap.newKeySet();
+	private final JdbcTemplate jdbc;
 
 	private final Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
 
 	private final Duration slowResponseDelay;
 
-	public MockPgController(@Value("${ticketing.mock-pg.slow-response-delay:3s}") Duration slowResponseDelay) {
+	public MockPgController(JdbcTemplate jdbc,
+			@Value("${ticketing.mock-pg.slow-response-delay:3s}") Duration slowResponseDelay) {
+		this.jdbc = jdbc;
 		this.slowResponseDelay = slowResponseDelay;
 	}
 
@@ -83,7 +82,7 @@ public class MockPgController {
 			return ResponseEntity.ok(response);
 		}
 
-		ApproveResponse already = approved.get(idempotencyKey);
+		ApproveResponse already = findApproval(idempotencyKey);
 		if (already != null) {
 			log.info("[MOCK-PG] 이미 승인된 키 → 같은 결과 반환 (중복 결제 안 함)");
 			return ResponseEntity.ok(already);
@@ -108,26 +107,25 @@ public class MockPgController {
 
 	@PostMapping("/{paymentKey}/cancel")
 	ResponseEntity<?> cancel(@PathVariable String paymentKey) {
-		boolean exists = approved.values().stream().anyMatch(a -> a.paymentKey().equals(paymentKey));
-		log.info("[MOCK-PG] 결제 취소 paymentKey={} exists={}", paymentKey, exists);
-		if (!exists) {
+		int matched = jdbc.update("update mock_pg_payment set cancelled = true where payment_key = ?", paymentKey);
+		if (matched == 0) {
 			return ResponseEntity.status(HttpStatus.NOT_FOUND)
 				.body(new ErrorResponse("NOT_FOUND", "결제 내역이 없습니다."));
 		}
-		cancelledKeys.add(paymentKey);
 		return ResponseEntity.ok(new CancelResponse(paymentKey, "CANCELLED"));
 	}
 
 	@GetMapping("/orders/{orderId}")
 	ResponseEntity<?> findByOrderId(@PathVariable String orderId) {
-		ApproveResponse payment = approved.get(orderId); // 멱등성 키 = 주문 번호
+		StatusResponse payment = jdbc.query("select * from mock_pg_payment where order_id = ?",
+				(rs, row) -> new StatusResponse(rs.getString("payment_key"), rs.getString("order_id"),
+						rs.getLong("amount"), rs.getBoolean("cancelled") ? "CANCELLED" : "APPROVED"),
+				orderId).stream().findFirst().orElse(null);
 		if (payment == null) {
 			return ResponseEntity.status(HttpStatus.NOT_FOUND)
 				.body(new ErrorResponse("NOT_FOUND", "결제 내역이 없습니다."));
 		}
-		String status = cancelledKeys.contains(payment.paymentKey()) ? "CANCELLED" : "APPROVED";
-		return ResponseEntity
-			.ok(new StatusResponse(payment.paymentKey(), payment.orderId(), payment.amount(), status));
+		return ResponseEntity.ok(payment);
 	}
 
 	/** 테스트에서 "몇 번 호출됐나(재시도 횟수)"를 확인하는 용도 */
@@ -136,10 +134,20 @@ public class MockPgController {
 		return (count != null) ? count.get() : 0;
 	}
 
-	/** 같은 키가 동시에 들어와도 승인은 한 번만: 확인과 저장을 computeIfAbsent로 한 번에 한다 (get 후 put이면 두 번 승인될 수 있다). */
+	private ApproveResponse findApproval(String orderId) {
+		return jdbc.query("select * from mock_pg_payment where order_id = ?",
+				(rs, row) -> new ApproveResponse(rs.getString("payment_key"), rs.getString("order_id"),
+						rs.getLong("amount"), rs.getObject("approved_at", LocalDateTime.class)),
+				orderId).stream().findFirst().orElse(null);
+	}
+
+	/** 같은 주문의 동시 승인도 DB 기본 키로 하나만 저장한다. */
 	private ApproveResponse approveNow(String idempotencyKey, ApproveRequest request) {
-		return approved.computeIfAbsent(idempotencyKey, key -> new ApproveResponse("pay_" + UUID.randomUUID(),
-				request.orderId(), request.amount(), LocalDateTime.now()));
+		jdbc.update("""
+				insert into mock_pg_payment(order_id, payment_key, amount, approved_at)
+				values (?, ?, ?, current_timestamp) on conflict (order_id) do nothing
+				""", idempotencyKey, "pay_" + UUID.randomUUID(), request.amount());
+		return findApproval(idempotencyKey);
 	}
 
 }

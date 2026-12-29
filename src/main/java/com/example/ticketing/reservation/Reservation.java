@@ -45,6 +45,8 @@ public class Reservation {
 	/** PG에 승인을 요청한 시각. 값이 남아 있으면 결제 결과를 아직 모른다는 뜻 (PaymentReconciler가 확인한다). */
 	private LocalDateTime paymentRequestedAt;
 
+	private LocalDateTime refundRetryAt;
+
 	protected Reservation() {
 	}
 
@@ -99,11 +101,30 @@ public class Reservation {
 		clearPaymentRequest();
 	}
 
+	void requestRefund(LocalDateTime retryAt) {
+		if (status != ReservationStatus.CONFIRMED || paymentKey == null) {
+			throw new IllegalStateException("확정된 결제만 환불할 수 있습니다.");
+		}
+		status = ReservationStatus.REFUND_PENDING;
+		refundRetryAt = retryAt;
+	}
+
+	void deferRefund(LocalDateTime retryAt) {
+		if (status != ReservationStatus.REFUND_PENDING) {
+			throw new IllegalStateException("환불 대기 상태가 아닙니다.");
+		}
+		refundRetryAt = retryAt;
+	}
+
 	public void cancel() {
 		if (status == ReservationStatus.CANCELLED) {
 			throw new BusinessException(ErrorCode.RESERVATION_ALREADY_CANCELLED);
 		}
+		if (status == ReservationStatus.CONFIRMED) {
+			throw new IllegalStateException("환불 요청이 필요합니다.");
+		}
 		this.status = ReservationStatus.CANCELLED;
+		refundRetryAt = null;
 		seat.release();
 	}
 

@@ -73,6 +73,10 @@ ticketing:
     expiry:
       enabled: true
       interval: 30s        # 이 주기로 확인하므로 실제 취소는 최대 30초쯤 늦을 수 있다
+    refund-reconciliation:
+      enabled: true
+      interval: 30s
+      retry-delay: 1m  # 최초 환불 및 각 대사 선점 후 다음 확인까지 기다리는 시간
     payment-reconciliation:   # 결과를 모르는 결제(타임아웃 등)를 PG에 물어 맞춘다
       enabled: true
       interval: 30s

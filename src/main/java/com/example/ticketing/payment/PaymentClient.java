@@ -25,7 +25,7 @@ public interface PaymentClient {
 			@RequestBody ApproveRequest request);
 
 	@PostExchange("/{paymentKey}/cancel")
-	CancelResponse cancel(@PathVariable String paymentKey);
+	CancelResponse cancel(@PathVariable String paymentKey, @RequestHeader("Idempotency-Key") String refundKey);
 
 	/** 주문 번호로 결제 결과 조회. 결제된 적이 없으면 404 */
 	@GetExchange("/orders/{orderId}")

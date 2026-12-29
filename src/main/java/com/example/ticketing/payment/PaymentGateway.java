@@ -45,8 +45,11 @@ public class PaymentGateway {
 	}
 
 	public void cancel(String paymentKey) {
-		log.info("PG 결제 취소 paymentKey={}", paymentKey);
-		paymentClient.cancel(paymentKey);
+		// 응답 유실 후 재시도하거나 늦은 승인 보상과 겹쳐도 한 결제에 같은 전액 환불 키를 쓴다.
+		var result = paymentClient.cancel(paymentKey, "refund-" + paymentKey);
+		if (result == null || !paymentKey.equals(result.paymentKey()) || !"CANCELLED".equals(result.status())) {
+			throw new IllegalStateException("PG 환불 결과를 확인할 수 없습니다.");
+		}
 	}
 
 	/** PG에 남아 있는 결제 결과. 결제된 적이 없으면 비어 있다. */

@@ -104,7 +104,7 @@ Windows Git Bash의 curl로 한글 JSON을 보내면 인코딩이 깨져 400이 
 ```
 POST /api/reservations {seatId}                  → PENDING (좌석만 잡음)
 POST /api/reservations/{id}/payment {paymentToken} → PG 승인 → CONFIRMED
-DELETE /api/reservations/{id}                    → (결제됐으면 PG 환불 후) CANCELLED, 좌석 반환
+DELETE /api/reservations/{id}                    → 204 취소 완료 / 202 환불 확인 대기
 10분 안에 결제하지 않으면                           → 자동으로 CANCELLED, 좌석 반환, 알림
 ```
 PG는 이 앱 안의 **모의 PG**(`/mock-pg/**`)를 HTTP로 호출한다. 실제 PG로 바꿀 때는 `PAYMENT_BASE_URL`만 바꾼다.
@@ -148,9 +148,28 @@ PG는 이 앱 안의 **모의 PG**(`/mock-pg/**`)를 HTTP로 호출한다. 실�
 - 결제와 취소가 겹치면: 취소가 행을 잠근 뒤 "환불한 결제"와 "실제 결제"가 같은지 다시 보고, 다르면 환불부터 다시 한다.
 - 같은 예매를 동시에 두 번 결제하면: 멱등성 키 덕분에 결제 키가 같으므로 둘 다 성공으로 응답한다 (환불하지 않는다).
 
-한계:
-- 모의 PG는 결제 내역을 메모리에만 둔다. 앱을 다시 켜면 이전 결제는 "없음"으로 조회된다.
-- 사용자 취소에서 PG 환불은 됐는데 DB 취소 전에 앱이 죽으면, 예매는 확정으로 남는다 → 다시 취소하면 된다.
+### 결제 확정 후 환불과 장애 복구
+
+결제된 예매는 `CONFIRMED → REFUND_PENDING → CANCELLED` 순서로 바뀐다.
+환불 요청과 다음 확인 시각을 먼저 커밋한 후 트랜잭션 밖에서 PG를 호출한다.
+환불 확인 전까지 좌석을 유지하고 매출에도 포함한다. 취소 확정, 좌석 반환, 취소 Outbox 기록은 한 트랜잭션에서 처리한다.
+
+- 취소 완료 시 `204`, 환불 결과가 불확실하거나 이미 처리 중이면 `202`를 반환한다.
+  `GET /api/reservations/me`에서 상태를 확인할 수 있다. 이미 취소된 건을 다시 취소하면 기존처럼 `409`다.
+- `RefundReconciler`는 매 주기 최대 100건을 조회한다. 각 건을 `FOR UPDATE SKIP LOCKED`로 선점하고
+  다음 확인 시각을 갱신한 뒤 잠금을 해제한다. 선점 직후 서버가 멈춰도 기한이 지나면 다시 처리한다.
+- 설정은 `ticketing.reservation.refund-reconciliation` 아래의 `enabled`(기본 true),
+  `interval`(30초), `retry-delay`(1분)이다. 환불 요청 직후에는 재시도 대기 시간만큼 기다린다.
+
+| PG 주문 조회 결과 | 복구 동작 |
+|---|---|
+| 승인됨 | 같은 키로 전액 환불을 재요청하고 취소 응답 확인 후 DB 반영 |
+| 환불됨 | 추가 환불 없이 DB만 반영 |
+| 내역 없음, 주문 번호·결제 키 불일치, 통신 오류, 알 수 없는 상태 | 환불 대기 유지, 오류 기록 후 재시도. 반복되면 PG 원장 확인 필요 |
+
+V10부터 모의 PG는 PostgreSQL의 `mock_pg_payment`에 승인과 환불 결과를 저장한다.
+이전 버전에서 메모리에만 있던 결제는 복원되지 않는다. 실제 PG 연동 시에는 주문별 상태 조회와
+동일한 `Idempotency-Key`로 전액 환불 재시도 시 중복 환불 방지가 지원되어야 한다.
 
 ## 패키지 구조
 ```

@@ -36,12 +36,15 @@ public class ReservationService {
 	private final ApplicationEventPublisher events;
 	private final TicketingMetrics metrics;
 	private final Duration paymentTimeout;
+	private final Duration refundRetryDelay;
 
 	/** SeatReserver 구현 빈 5개가 List로 주입된다 → 전략별 Map으로 정리 */
 	public ReservationService(ReservationRepository reservationRepository, List<SeatReserver> seatReservers,
 			@Value("${ticketing.reservation.lock-strategy:PESSIMISTIC}") LockStrategy defaultStrategy,
 			ApplicationEventPublisher events, TicketingMetrics metrics,
-			@Value("${ticketing.reservation.payment-timeout:10m}") Duration paymentTimeout) {
+			@Value("${ticketing.reservation.payment-timeout:10m}") Duration paymentTimeout,
+			@Value("${ticketing.reservation.refund-reconciliation.retry-delay:1m}") Duration refundRetryDelay) {
+		this.refundRetryDelay = refundRetryDelay;
 		this.reservationRepository = reservationRepository;
 		this.seatReservers = seatReservers.stream()
 			.collect(Collectors.toUnmodifiableMap(SeatReserver::strategy, Function.identity()));
@@ -65,6 +68,33 @@ public class ReservationService {
 		return result;
 	}
 
+	/** PG 호출 전 커밋한다. 다른 요청이 먼저 환불을 시작했으면 기존 작업에 맡긴다. */
+	@Transactional
+	public boolean beginRefund(Long id, Long memberId) {
+		Reservation reservation = checkOwner(reservationRepository.findByIdForUpdate(id), memberId);
+		if (reservation.getStatus() == ReservationStatus.CANCELLED) {
+			throw new BusinessException(ErrorCode.RESERVATION_ALREADY_CANCELLED);
+		}
+		if (reservation.getStatus() == ReservationStatus.REFUND_PENDING) {
+			return false;
+		}
+		reservation.requestRefund(LocalDateTime.now().plus(refundRetryDelay));
+		return true;
+	}
+
+	public record RefundTarget(Long memberId, String paymentKey) {
+	}
+
+	/** 조회와 선점을 분리하되 잠금 안에서 기한을 재확인한다. 작업자가 중단돼도 다시 선점할 수 있다. */
+	@Transactional
+	public Optional<RefundTarget> claimRefund(Long id) {
+		LocalDateTime now = LocalDateTime.now();
+		return reservationRepository.lockDueRefund(id, now).map(r -> {
+			r.deferRefund(now.plus(refundRetryDelay));
+			return new RefundTarget(r.getMemberId(), r.getPaymentKey());
+		});
+	}
+
 	/**
 	 * @param refundedPaymentKey 호출한 쪽이 이미 환불한 결제. 환불한 게 없으면 null
 	 * @return 취소했으면 true. 환불을 확인하는 사이 결제가 확정됐으면 취소하지 않고 false (환불부터 다시 해야 한다)
@@ -74,6 +104,9 @@ public class ReservationService {
 		Reservation reservation = checkOwner(reservationRepository.findByIdForUpdate(reservationId), memberId);
 		if (!Objects.equals(reservation.getPaymentKey(), refundedPaymentKey)) {
 			return false;
+		}
+		if (refundedPaymentKey != null && reservation.getStatus() == ReservationStatus.CANCELLED) {
+			return true; // 늦은 PG 응답과 대사가 겹쳐도 좌석 반환과 이벤트 발행은 한 번만 한다.
 		}
 		boolean refunded = reservation.getPaymentKey() != null;
 		reservation.cancel();
